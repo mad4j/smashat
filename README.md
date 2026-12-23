@@ -23,7 +23,10 @@ Run the complete test suite with `cargo test --locked`. The Faker reference
 test generates 2,000 email addresses using a fixed seed, checks exact
 compression/decompression round trips, and verifies that the encoded result
 is at most one byte longer than the original. Faker and its random number
-generator are development-only dependencies.
+generator are development-only dependencies. `tests/data/varied_addresses.tsv`
+is a committed, deterministic corpus of 36 varied strings for manual review and
+coverage of every encoding; run it with
+`cargo test --locked --test varied_sample -- --nocapture`.
 
 ### Faker reference results
 
@@ -33,18 +36,29 @@ UTF-8 size is 41,146 bytes; the compressed size, including one header byte per
 address, is 19,916 bytes. The aggregate compressed/original ratio is **48.40%**
 (a **51.60% reduction**, or **2.07:1** original/compressed).
 
-| Selected encoding | Addresses | Share |
-| --- | ---: | ---: |
-| Base-39 with TLD suffix | 1,000 | 50.00% |
-| 5-bit with domain dictionary | 989 | 49.45% |
-| Base-39 with domain dictionary | 6 | 0.30% |
-| 6-bit with domain dictionary | 5 | 0.25% |
-| Other encodings | 0 | 0.00% |
+The Faker totals above are a separate synthetic reference. The following
+percentages are measured on the committed varied corpus: compressed UTF-8 bytes
+divided by original UTF-8 bytes for rows selecting each encoding. Lower values
+mean smaller output; values above 100% indicate that the header costs more than
+the space saved. Header IDs correspond to the ranges in the format table.
 
-Counts are based on the selected header, not all applicable encodings; equal
-length candidates retain the first encoding considered. These results describe
-this synthetic corpus, not compression ratios for all email addresses.
-Reproduce the byte totals and encoding counts with:
+| Header ID | Selected encoding | Sample strings | Compressed size (%) |
+| --- | --- | ---: | ---: |
+| `00` | Literal | 4 | 105.33% |
+| `08`–`0f` | 5-bit | 4 | 70.37% |
+| `10`–`13` | 6-bit | 4 | 79.57% |
+| `14` | Base-39 | 4 | 70.27% |
+| `15`–`18` | Base-39 with TLD suffix | 4 | 60.53% |
+| `20`–`2f` | Literal with domain | 4 | 45.71% |
+| `30`–`3f` | Base-39 with domain | 4 | 35.00% |
+| `40`–`7f` | 6-bit with domain | 4 | 48.51% |
+| `80`–`ff` | 5-bit with domain | 4 | 40.86% |
+
+These results describe the committed sample only, not compression ratios for
+all email addresses. Counts are based on the selected header, not all
+applicable encodings; equal-length candidates retain the first encoding
+considered.
+Reproduce the Faker reference byte totals and selected-encoding counts with:
 
 ```sh
 cargo test --locked --test faker_reference -- --nocapture
