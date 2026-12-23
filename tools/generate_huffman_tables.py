@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Generate src/tables.rs, the static order-1 Huffman tables used by header 01.
+"""Generate src/tables.rs, the static order-2 Huffman tables of the wire format.
 
-The tables are part of the wire format: changing them makes data already encoded
-with header 01 undecodable. The model is trained on synthetic addresses built
-from public sources; the test corpus in tests/data is never read.
+The tables are part of the wire format: changing them makes already compressed
+data undecodable. The model is trained on synthetic addresses built from public
+sources; the test corpus in tests/data is never read.
 
     python tools/generate_huffman_tables.py                    # rebuild the tables
     python tools/generate_huffman_tables.py --refresh-domains  # re-read the rankings
@@ -46,12 +46,12 @@ NOT_MAILBOX = set(
     "nic.in pindotmedia.com remax.net shawinc.com statefarm.com ubs.com umich.edu "
     "wellsfargo.com westpac.com.au".split()
 )
-# Domains of the fixed 16-entry dictionary, kept even if a ranking omits them.
-LEGACY_DOMAINS = (
+# Widespread providers, kept even if a ranking omits them.
+EXTRA_DOMAINS = (
     "gmail.com yahoo.com hotmail.com outlook.com icloud.com aol.com live.com msn.com "
     "protonmail.com proton.me me.com mac.com googlemail.com yahoo.co.uk hotmail.co.uk outlook.fr"
 ).split()
-# TLD dictionaries of headers 15-19, always available as Huffman suffixes too.
+# Endings that are always suffix symbols, however rare they are among websites.
 KNOWN_SUFFIXES = (
     ".com .it .org .net .edu .gov .jp .uk .ru .au .cn .de .us .fr .co .cz .br .pl .cc .me "
     ".io .nl .be .tv .ca .ch .in .info .biz .club .xyz .cloud .app .ai .pro .online .dev "
@@ -63,14 +63,23 @@ SAMPLES = 400_000
 SEED = 1
 PROVIDER_SHARE = 0.75
 
-# Must match src/huffman.rs.
-END, DOMAIN, SUFFIX = 95, 96, 97
-SYMBOLS = 98
-CONTEXTS = 33
+# Must match src/huffman.rs. Addresses are lowercased before encoding, so the
+# symbols are printable ASCII without the uppercase letters, then four markers.
+ALPHABET = "".join(chr(code) for code in range(32, 127) if not chr(code).isupper())
+SYMBOL = {char: index for index, char in enumerate(ALPHABET)}
+END, DOMAIN, SUFFIX, ESCAPE = range(len(ALPHABET), len(ALPHABET) + 4)
+SYMBOLS = len(ALPHABET) + 4
+CLASSES = 33
+# Two previous character classes, and whether the '@' has been seen.
+STATES = CLASSES * CLASSES * 2
+
+# Most used two-character contexts that get their own table.
+PAIR_CONTEXTS = 1024
+# Keeps escaped characters affordable although the training data has none.
+ESCAPE_PROBABILITY = 2.0**-12
 
 
-def context_after(char):
-    char = char.lower()
+def class_of(char):
     if "a" <= char <= "z":
         return 1 + ord(char) - ord("a")
     if "0" <= char <= "9":
@@ -106,7 +115,7 @@ def refresh_domains():
         raise SystemExit(f"unexpected ranking sizes: {len(gmass)} and {len(myaddr)}")
     total = sum(int(value.replace(",", "")) for value in gmass.values())
     table = []
-    for domain in (set(gmass) | set(myaddr) | set(LEGACY_DOMAINS)) - NOT_MAILBOX:
+    for domain in (set(gmass) | set(myaddr) | set(EXTRA_DOMAINS)) - NOT_MAILBOX:
         messages = gmass.get(domain, "").replace(",", "")
         percent = myaddr.get(domain, "")
         share = (int(messages or 0) / total + float(percent or 0) / 100) / 2
@@ -164,8 +173,6 @@ def synthetic_local(rng, pools):
     if rng.random() < 0.04:
         return rng.choice(ROLES)
     first, last = pick(pools[0]), pick(pools[1])
-    if rng.random() < 0.01:
-        first, last = first.capitalize(), last.capitalize()
     local = rng.choices(
         [
             f"{first}.{last}", f"{first}{last}", f"{first[0]}{last}", first, last,
@@ -204,12 +211,13 @@ def code_lengths(weights):
 
 
 def train(weights, suffixes, sites):
+    """Count the symbols following each two-character state."""
     rng = random.Random(SEED)
     pools = name_pools()
     domains = list(weights)
     provider_weights = list(weights.values())
     known = set(suffixes)
-    counts = [[0] * SYMBOLS for _ in range(CONTEXTS)]
+    counts = [[0] * SYMBOLS for _ in range(STATES)]
     for _ in range(SAMPLES):
         text = synthetic_local(rng, pools)
         if rng.random() < PROVIDER_SHARE:
@@ -226,12 +234,59 @@ def train(weights, suffixes, sites):
             else:
                 text += "@" + domain
                 ending = END
-        context = 0
+        previous, last, in_domain = 0, 0, 0
         for char in text:
-            counts[context][ord(char) - ord(" ")] += 1
-            context = context_after(char)
-        counts[context][ending] += 1
+            counts[state_of(previous, last, in_domain)][SYMBOL[char]] += 1
+            previous, last = last, class_of(char)
+            in_domain |= char == "@"
+        counts[state_of(previous, last, in_domain)][ending] += 1
     return counts
+
+
+def state_of(previous, last, in_domain):
+    return (previous * CLASSES + last) * 2 + in_domain
+
+
+def smoothed(counts, prior, strength):
+    """Probabilities of `counts`, backing off to `prior` where there is little data."""
+    seen = sum(counts)
+    return [(c + strength * p) / (seen + strength) for c, p in zip(counts, prior)]
+
+
+def context_tables(counts):
+    """Return the distinct code tables and the table used by each state."""
+    overall = [sum(column) + 1 for column in zip(*counts)]
+    total = sum(overall)
+    overall = [c / total for c in overall]
+    # A state of the last character alone adds up all the previous ones.
+    single = {}
+    for state, row in enumerate(counts):
+        key = state % (CLASSES * 2)
+        single[key] = [a + b for a, b in zip(single.get(key, [0] * SYMBOLS), row)]
+    single = {key: smoothed(row, overall, 2) for key, row in single.items()}
+
+    busiest = sorted(range(STATES), key=lambda s: (-sum(counts[s]), s))[:PAIR_CONTEXTS]
+    busiest = set(busiest)
+    tables, indices = {}, []
+    for state in range(STATES):
+        probabilities = single[state % (CLASSES * 2)]
+        if state in busiest:
+            probabilities = smoothed(counts[state], probabilities, 8)
+        probabilities = list(probabilities)
+        probabilities[ESCAPE] = max(probabilities[ESCAPE], ESCAPE_PROBABILITY)
+        indices.append(tables.setdefault(code_lengths(probabilities), len(tables)))
+    return list(tables), indices
+
+
+def flat_code():
+    """Code for random-looking addresses, where letters and digits cost the same."""
+    weights = [0.01] * SYMBOLS
+    for char in "abcdefghijklmnopqrstuvwxyz0123456789":
+        weights[SYMBOL[char]] = 1.0
+    for char in "._-@":
+        weights[SYMBOL[char]] = 0.25
+    weights[END], weights[DOMAIN], weights[SUFFIX] = 0.1, 1.0, 1.0
+    return code_lengths(weights)
 
 
 def rust_strings(name, doc, values):
@@ -254,33 +309,31 @@ def main():
     suffixes = [s for s, _ in frequency.most_common(80)]
     suffixes += [s for s in KNOWN_SUFFIXES if s not in suffixes]
 
-    counts = train(weights, suffixes, sites[:20_000])
-    overall = [sum(column) + 1 for column in zip(*counts)]
-    overall_total = sum(overall)
-    tables = []
-    for row in counts:
-        # Back off to the context-free distribution where a context has little data.
-        seen = sum(row)
-        tables.append(
-            code_lengths([(c + 2 * o / overall_total) / (seen + 2) for c, o in zip(row, overall)])
-        )
+    tables, indices = context_tables(train(weights, suffixes, sites[:20_000]))
 
     source = (
         "// Generated by tools/generate_huffman_tables.py; do not edit.\n"
-        "// These tables are part of the wire format of header 0x01.\n\n"
+        "// These tables are part of the wire format.\n\n"
     )
     source += rust_strings(
         "MAIL_DOMAINS", "Mailbox domains encoded as a single Huffman symbol.",
         ["@" + domain for domain in weights],
     )
     source += rust_strings("WEB_SUFFIXES", "Domain endings encoded as a single Huffman symbol.", suffixes)
+    rows = "".join(
+        "    " + "".join(f"{i}, " for i in indices[start : start + 16]).rstrip() + "\n"
+        for start in range(0, STATES, 16)
+    )
     source += (
-        "/// Canonical Huffman code lengths, one table per context, stored as `b'0' + length`.\n"
-        f"#[rustfmt::skip]\npub(crate) const CONTEXT_CODES: [&[u8; {SYMBOLS}]; {CONTEXTS}] = [\n"
+        "/// The entry of [`CODE_TABLES`] used in each state.\n"
+        f"#[rustfmt::skip]\npub(crate) const CONTEXT_TABLES: [u16; {STATES}] = [\n{rows}];\n\n"
+        "/// Canonical Huffman code lengths, stored as `b'0' + length`.\n"
+        f"#[rustfmt::skip]\npub(crate) const CODE_TABLES: [&[u8; {SYMBOLS}]; {len(tables)}] = [\n"
         + "".join(f'    b"{table}",\n' for table in tables)
         + "];\n"
     )
     for name, values in (
+        ("FLAT_CODES", flat_code()),
         ("DOMAIN_CODES", code_lengths(list(weights.values()))),
         ("SUFFIX_CODES", code_lengths([frequency[s] + 1 for s in suffixes])),
     ):

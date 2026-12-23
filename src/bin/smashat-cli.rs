@@ -5,7 +5,8 @@ use std::error::Error;
 use std::io::{self, BufRead, Read, Write};
 use std::process::ExitCode;
 
-use base64::prelude::{BASE64_STANDARD, Engine as _};
+use base64::alphabet;
+use base64::engine::{DecodePaddingMode, Engine as _, GeneralPurpose, GeneralPurposeConfig};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 use smashat::{compress, decompress};
@@ -22,7 +23,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Compress email addresses
+    /// Compress email addresses, converted to lowercase
     Compress {
         /// Addresses to compress; read one per line from standard input if omitted
         #[arg(value_name = "ADDRESS")]
@@ -32,7 +33,8 @@ enum Command {
     },
     /// Restore email addresses from compressed data
     Decompress {
-        /// Compressed values; read one per line from standard input if omitted
+        /// Compressed values; read one per line from standard input if omitted.
+        /// Put `--` before values that start with `-`
         #[arg(value_name = "DATA")]
         data: Vec<String>,
         #[command(flatten)]
@@ -62,14 +64,18 @@ struct Options {
     details: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, ValueEnum)]
 enum Format {
     /// Hexadecimal digits
     Hex,
-    /// Letters only, `A-Z` then `a-z`
-    Base52,
-    /// Standard Base64 with padding
-    Base64,
+    /// Bitcoin alphabet, without the look-alike characters `0 O I l`
+    Base58,
+    /// Digits and letters only
+    Base62,
+    /// URL and file name safe Base64, without padding
+    Base64url,
+    /// RFC 1924 alphabet, the shortest text; quote it in shells
+    Base85,
     /// The compressed bytes themselves, for a single address
     Raw,
 }
@@ -84,36 +90,15 @@ enum Output {
     Csv,
 }
 
-/// Header ranges and names, in the order used by `stats`.
-const ENCODINGS: [(&str, &str); 12] = [
-    ("00", "literal"),
-    ("01", "order-1 Huffman"),
-    ("08-0f", "5-bit"),
-    ("10-13", "6-bit"),
-    ("14", "base-39"),
-    ("15-18", "base-39 with direct TLD"),
-    ("19", "base-39 with extended TLD"),
-    ("20-2f", "literal with domain"),
-    ("30-3f", "base-39 with domain"),
-    ("40-7f", "6-bit with domain"),
-    ("80-ff", "5-bit with domain"),
-    ("?", "unknown"),
-];
+/// Encoding names, in the order used by `stats`.
+const ENCODINGS: [&str; 4] = ["literal", "context Huffman", "flat Huffman", "unknown"];
 
-fn encoding_index(header: u8) -> usize {
-    match header {
+fn encoding_index(first_byte: u8) -> usize {
+    match first_byte {
         0x00 => 0,
-        0x01 => 1,
-        0x08..=0x0f => 2,
-        0x10..=0x13 => 3,
-        0x14 => 4,
-        0x15..=0x18 => 5,
-        0x19 => 6,
-        0x20..=0x2f => 7,
-        0x30..=0x3f => 8,
-        0x40..=0x7f => 9,
-        0x80..=0xff => 10,
-        _ => 11,
+        0x80..=0xff => 1,
+        0x40..=0x7f => 2,
+        _ => 3,
     }
 }
 
@@ -159,7 +144,19 @@ fn values(arguments: Vec<String>) -> Box<dyn Iterator<Item = io::Result<String>>
     )
 }
 
-const BASE52: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+// Bitcoin alphabet: digits and letters without `0`, `O`, `I` and `l`.
+const BASE58: &[u8] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+const BASE62: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+// RFC 1924 alphabet, as in Git and Python's `base64.b85encode`.
+const BASE85: &[u8] =
+    b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;<=>?@^_`{|}~";
+/// RFC 4648 URL-safe alphabet; padding is not written but is accepted.
+const BASE64URL: GeneralPurpose = GeneralPurpose::new(
+    &alphabet::URL_SAFE,
+    GeneralPurposeConfig::new()
+        .with_encode_padding(false)
+        .with_decode_padding_mode(DecodePaddingMode::Indifferent),
+);
 
 /// Rewrite a big-endian number given as digits in base `from` to base `to`.
 fn change_radix(digits: &[u8], from: u32, to: u32) -> Vec<u8> {
@@ -180,56 +177,98 @@ fn change_radix(digits: &[u8], from: u32, to: u32) -> Vec<u8> {
     result
 }
 
-// As in Base58, each leading zero byte is kept as a leading zero digit.
-fn encode_base52(data: &[u8]) -> String {
-    let zeros = data.iter().take_while(|&&byte| byte == 0).count();
-    std::iter::repeat_n(0, zeros)
-        .chain(change_radix(&data[zeros..], 256, 52))
-        .map(|digit| char::from(BASE52[usize::from(digit)]))
+/// The position of each character of `text` in `alphabet`.
+fn digits_of(text: &str, alphabet: &[u8]) -> Option<Vec<u8>> {
+    text.bytes()
+        .map(|byte| alphabet.iter().position(|&item| item == byte))
+        .map(|digit| digit.map(|digit| digit as u8))
         .collect()
 }
 
-fn decode_base52(text: &str) -> Result<Vec<u8>> {
-    let digits = text
-        .bytes()
-        .map(|letter| match letter {
-            b'A'..=b'Z' => Ok(letter - b'A'),
-            b'a'..=b'z' => Ok(letter - b'a' + 26),
-            _ => Err("invalid Base52: only letters are allowed"),
-        })
-        .collect::<std::result::Result<Vec<u8>, _>>()?;
+// Base58 and Base62 write the data as one number, keeping each leading zero byte
+// as a leading zero digit.
+fn encode_number(data: &[u8], alphabet: &[u8]) -> String {
+    let zeros = data.iter().take_while(|&&byte| byte == 0).count();
+    std::iter::repeat_n(0, zeros)
+        .chain(change_radix(&data[zeros..], 256, alphabet.len() as u32))
+        .map(|digit| char::from(alphabet[usize::from(digit)]))
+        .collect()
+}
+
+fn decode_number(text: &str, alphabet: &[u8]) -> Option<Vec<u8>> {
+    let digits = digits_of(text, alphabet)?;
     let zeros = digits.iter().take_while(|&&digit| digit == 0).count();
     let mut data = vec![0; zeros];
-    data.extend(change_radix(&digits[zeros..], 52, 256));
-    Ok(data)
+    data.extend(change_radix(&digits[zeros..], alphabet.len() as u32, 256));
+    Some(data)
+}
+
+// Each group of four bytes becomes five characters; a final group of `n` bytes
+// becomes `n + 1` characters.
+fn encode_base85(data: &[u8]) -> String {
+    let mut text = String::new();
+    for chunk in data.chunks(4) {
+        let mut bytes = [0; 4];
+        bytes[..chunk.len()].copy_from_slice(chunk);
+        let mut value = u32::from_be_bytes(bytes);
+        let mut group = [0; 5];
+        for character in group.iter_mut().rev() {
+            *character = BASE85[(value % 85) as usize];
+            value /= 85;
+        }
+        text.extend(group[..=chunk.len()].iter().map(|&byte| char::from(byte)));
+    }
+    text
+}
+
+fn decode_base85(text: &str) -> Option<Vec<u8>> {
+    let mut data = Vec::new();
+    for chunk in digits_of(text, BASE85)?.chunks(5) {
+        if chunk.len() == 1 {
+            return None;
+        }
+        // Missing digits of the final group count as the highest one.
+        let mut digits = [84; 5];
+        digits[..chunk.len()].copy_from_slice(chunk);
+        let value = digits.iter().try_fold(0u32, |value, &digit| {
+            value.checked_mul(85)?.checked_add(u32::from(digit))
+        })?;
+        data.extend_from_slice(&value.to_be_bytes()[..chunk.len() - 1]);
+    }
+    Some(data)
 }
 
 fn to_text(data: &[u8], format: Format) -> String {
     match format {
-        Format::Base52 => encode_base52(data),
-        Format::Base64 => BASE64_STANDARD.encode(data),
         // Raw input is shown as hex when a textual result has to include it.
         Format::Hex | Format::Raw => data.iter().map(|byte| format!("{byte:02x}")).collect(),
+        Format::Base58 => encode_number(data, BASE58),
+        Format::Base62 => encode_number(data, BASE62),
+        Format::Base64url => BASE64URL.encode(data),
+        Format::Base85 => encode_base85(data),
     }
+}
+
+fn decode_hex(text: &str) -> Option<Vec<u8>> {
+    if text.len() % 2 != 0 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|start| u8::from_str_radix(&text[start..start + 2], 16).ok())
+        .collect()
 }
 
 fn from_text(text: &str, format: Format) -> Result<Vec<u8>> {
     let text = text.trim();
-    match format {
-        Format::Base52 => decode_base52(text),
-        Format::Base64 => Ok(BASE64_STANDARD
-            .decode(text)
-            .map_err(|error| format!("invalid Base64: {error}"))?),
-        Format::Hex | Format::Raw => {
-            if text.len() % 2 != 0 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                return Err("invalid hexadecimal data".into());
-            }
-            Ok((0..text.len())
-                .step_by(2)
-                .map(|start| u8::from_str_radix(&text[start..start + 2], 16))
-                .collect::<std::result::Result<_, _>>()?)
-        }
-    }
+    let (name, data) = match format {
+        Format::Hex | Format::Raw => ("hexadecimal", decode_hex(text)),
+        Format::Base58 => ("Base58", decode_number(text, BASE58)),
+        Format::Base62 => ("Base62", decode_number(text, BASE62)),
+        Format::Base64url => ("Base64url", BASE64URL.decode(text).ok()),
+        Format::Base85 => ("Base85", decode_base85(text)),
+    };
+    data.ok_or_else(|| format!("invalid {name} data").into())
 }
 
 fn csv_field(value: &str) -> Cow<'_, str> {
@@ -265,7 +304,7 @@ impl<W: Write> Printer<W> {
             if options.details {
                 write!(
                     out,
-                    ",original_bytes,compressed_bytes,ratio_percent,encoding,header"
+                    ",original_bytes,compressed_bytes,ratio_percent,encoding"
                 )?;
             }
             writeln!(out)?;
@@ -282,8 +321,7 @@ impl<W: Write> Printer<W> {
         let compressed = to_text(data, self.options.format);
         let mut totals = Totals::default();
         totals.add(address.len(), data.len());
-        let header = data[0];
-        let (_, encoding) = ENCODINGS[encoding_index(header)];
+        let encoding = ENCODINGS[encoding_index(data[0])];
         let out = &mut self.out;
 
         match self.options.output {
@@ -300,7 +338,7 @@ impl<W: Write> Printer<W> {
                     totals.compressed_bytes,
                     percentage(totals.ratio())
                 )?;
-                writeln!(out, "encoding:   {encoding} (header {header:02x})")?;
+                writeln!(out, "encoding:   {encoding}")?;
             }
             Output::Text => match self.direction {
                 Direction::Compress => writeln!(out, "{compressed}")?,
@@ -313,7 +351,6 @@ impl<W: Write> Printer<W> {
                     record["compressed_bytes"] = totals.compressed_bytes.into();
                     record["ratio_percent"] = totals.ratio().into();
                     record["encoding"] = encoding.into();
-                    record["header"] = format!("{header:02x}").into();
                 }
                 writeln!(out, "{record}")?;
             }
@@ -323,7 +360,7 @@ impl<W: Write> Printer<W> {
                     let ratio = totals.ratio().map(|ratio| format!("{ratio:.2}"));
                     write!(
                         out,
-                        ",{},{},{},{encoding},{header:02x}",
+                        ",{},{},{},{encoding}",
                         totals.original_bytes,
                         totals.compressed_bytes,
                         ratio.unwrap_or_default()
@@ -353,7 +390,7 @@ fn run_compress(addresses: Vec<String>, options: Options, mut out: impl Write) -
 
     let mut printer = Printer::new(out, Direction::Compress, options)?;
     for address in values(addresses) {
-        let address = address?;
+        let address = address?.to_lowercase();
         printer.print(&address, &compress(&address))?;
     }
     Ok(())
@@ -389,7 +426,7 @@ fn run_stats(addresses: Vec<String>, output: Output, mut out: impl Write) -> Res
     let mut encodings = [Totals::default(); ENCODINGS.len()];
     let mut total = Totals::default();
     for address in values(addresses) {
-        let address = address?;
+        let address = address?.to_lowercase();
         let data = compress(&address);
         encodings[encoding_index(data[0])].add(address.len(), data.len());
         total.add(address.len(), data.len());
@@ -403,14 +440,14 @@ fn run_stats(addresses: Vec<String>, output: Output, mut out: impl Write) -> Res
         Output::Text => {
             writeln!(
                 out,
-                "{:6}  {:25}  {:>7}  {:>10}  {:>10}  {:>7}",
-                "header", "encoding", "count", "original", "compressed", "ratio"
+                "{:15}  {:>7}  {:>10}  {:>10}  {:>7}",
+                "encoding", "count", "original", "compressed", "ratio"
             )?;
-            let total_row = (&("total", ""), &total);
-            for ((header, encoding), totals) in used.chain([total_row]) {
+            let total_row = (&"total", &total);
+            for (encoding, totals) in used.chain([total_row]) {
                 writeln!(
                     out,
-                    "{header:6}  {encoding:25}  {:>7}  {:>10}  {:>10}  {:>7}",
+                    "{encoding:15}  {:>7}  {:>10}  {:>10}  {:>7}",
                     totals.count,
                     totals.original_bytes,
                     totals.compressed_bytes,
@@ -428,9 +465,8 @@ fn run_stats(addresses: Vec<String>, output: Output, mut out: impl Write) -> Res
                 })
             };
             let rows: Vec<Value> = used
-                .map(|((header, encoding), totals)| {
+                .map(|(encoding, totals)| {
                     let mut row = object(totals);
-                    row["header"] = (*header).into();
                     row["encoding"] = (*encoding).into();
                     row
                 })
@@ -444,14 +480,14 @@ fn run_stats(addresses: Vec<String>, output: Output, mut out: impl Write) -> Res
         Output::Csv => {
             writeln!(
                 out,
-                "header,encoding,count,original_bytes,compressed_bytes,ratio_percent"
+                "encoding,count,original_bytes,compressed_bytes,ratio_percent"
             )?;
-            let total_row = (&("total", ""), &total);
-            for ((header, encoding), totals) in used.chain([total_row]) {
+            let total_row = (&"total", &total);
+            for (encoding, totals) in used.chain([total_row]) {
                 let ratio = totals.ratio().map(|ratio| format!("{ratio:.2}"));
                 writeln!(
                     out,
-                    "{header},{encoding},{},{},{},{}",
+                    "{encoding},{},{},{},{}",
                     totals.count,
                     totals.original_bytes,
                     totals.compressed_bytes,
@@ -486,6 +522,48 @@ fn main() -> ExitCode {
         Err(error) => {
             eprintln!("smashat-cli: {error}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_text_format_round_trips_any_bytes() {
+        let mixed: Vec<u8> = (0..40u32).map(|i| (i * 151 + 7) as u8).collect();
+        for format in [
+            Format::Hex,
+            Format::Base58,
+            Format::Base62,
+            Format::Base64url,
+            Format::Base85,
+        ] {
+            // Leading zeros and all-ones groups are the edge cases.
+            for source in [&[0; 40][..], &[0xff; 40], &mixed] {
+                for length in 0..=source.len() {
+                    let data = &source[..length];
+                    let text = to_text(data, format);
+                    assert_eq!(from_text(&text, format).unwrap(), data, "{format:?} {text}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_text_that_is_not_in_the_format() {
+        for (format, text) in [
+            (Format::Hex, "abc"),
+            (Format::Base58, "0"),
+            (Format::Base62, "ab-c"),
+            (Format::Base64url, "a+b/"),
+            (Format::Base85, "0"),
+            (Format::Base85, "ab,cd"),
+            // Five digits worth more than 32 bits.
+            (Format::Base85, "~~~~~"),
+        ] {
+            assert!(from_text(text, format).is_err(), "{format:?} {text}");
         }
     }
 }

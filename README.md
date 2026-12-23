@@ -1,12 +1,19 @@
+<p align="center">
+  <img src="smashat.png" alt="smashat logo: an envelope squeezed in a press" width="200">
+</p>
+
 # smashat
 
 [![crates.io](https://img.shields.io/crates/v/smashat.svg)](https://crates.io/crates/smashat)
 [![docs.rs](https://docs.rs/smashat/badge.svg)](https://docs.rs/smashat)
 [![license](https://img.shields.io/crates/l/smashat.svg)](#license)
 
-Lossless compression for individual email addresses, written in Rust: a library
-with no dependencies and no `unsafe` code, plus an optional
+Compression for individual email addresses, written in Rust: a library with no
+dependencies and no `unsafe` code, plus an optional
 [command line tool](#command-line-tool).
+
+Addresses are treated as case-insensitive: they are converted to lowercase
+before being compressed, and decompression returns the lowercase form.
 
 General-purpose compressors need more data than a single address to pay off.
 smashat uses dictionaries and code tables built for addresses, so it shrinks
@@ -14,11 +21,11 @@ them one at a time:
 
 | Address | Bytes | Compressed |
 | --- | ---: | ---: |
-| `alice@gmail.com` | 15 | 4 |
-| `mario.rossi@libero.it` | 21 | 9 |
-| `jennifer.smith@comcast.net` | 26 | 10 |
-| `info@example.com` | 16 | 9 |
-| `j.smith+news@company.co.uk` | 26 | 15 |
+| `alice@gmail.com` | 15 | 3 |
+| `mario.rossi@libero.it` | 21 | 6 |
+| `jennifer.smith@comcast.net` | 26 | 7 |
+| `info@example.com` | 16 | 6 |
+| `j.smith+news@company.co.uk` | 26 | 12 |
 
 ## Installation
 
@@ -32,8 +39,8 @@ Requires Rust 1.85 or later.
 
 ```rust
 fn main() -> Result<(), smashat::DecodeError> {
-    let compressed: Vec<u8> = smashat::compress("alice@gmail.com");
-    assert_eq!(compressed.len(), 4);
+    let compressed: Vec<u8> = smashat::compress("Alice@Gmail.COM");
+    assert_eq!(compressed.len(), 3);
 
     let address: String = smashat::decompress(&compressed)?;
     assert_eq!(address, "alice@gmail.com");
@@ -41,10 +48,9 @@ fn main() -> Result<(), smashat::DecodeError> {
 }
 ```
 
-`compress` accepts any string and cannot fail. It chooses the shortest of a
-literal encoding, 5-bit, 6-bit and base-39 alphabets (with or without a
-dictionary of common domains) and a static order-1 Huffman code. `decompress`
-returns an error on malformed or unsupported data.
+`compress` accepts any string and cannot fail. It encodes the lowercased address
+with static Huffman code tables, or stores it as it is when that is not longer.
+`decompress` returns an error on malformed or unsupported data.
 
 ## Command line tool
 
@@ -66,50 +72,71 @@ skipping empty lines.
 
 | Option | Commands | Values |
 | --- | --- | --- |
-| `-f`, `--format` | `compress`, `decompress` | How compressed data is written: `hex` (default), `base52`, `base64` or `raw` |
+| `-f`, `--format` | `compress`, `decompress` | How compressed data is written: `hex` (default), `base58`, `base62`, `base64url`, `base85` or `raw` |
 | `-o`, `--output` | all | Layout: `text` (default), `json` or `csv` |
 | `-d`, `--details` | `compress`, `decompress` | Add sizes, ratio and encoding |
 
 ```console
-$ smashat-cli compress mario.rossi@libero.it
-01215b692de2fd7380
+$ smashat-cli compress Mario.Rossi@libero.it
+92742caa6b9c
 
-$ smashat-cli decompress 01215b692de2fd7380
+$ smashat-cli decompress 92742caa6b9c
 mario.rossi@libero.it
 
 $ smashat-cli compress --details mario.rossi@libero.it
 address:    mario.rossi@libero.it
-compressed: 01215b692de2fd7380
-size:       21 -> 9 bytes (42.86% of the original)
-encoding:   order-1 Huffman (header 01)
+compressed: 92742caa6b9c
+size:       21 -> 6 bytes (28.57% of the original)
+encoding:   context Huffman
 ```
 
-`base52` writes letters only, which helps where digits and punctuation are not
-allowed. It is specific to this tool: the bytes are read as one big-endian
-number with digits `A-Z` then `a-z`, and each leading zero byte becomes `A`.
-For the address above it gives `CoMUKvkZBtww`, 12 characters against 18 in
-hexadecimal.
+### Data formats
+
+The same `--format` is used to write data with `compress` and to read it with
+`decompress`. For `mario.rossi@libero.it`, 6 compressed bytes:
+
+| Format | Alphabet | Example | Characters |
+| --- | --- | --- | ---: |
+| `hex` | `0-9 a-f` | `92742caa6b9c` | 12 |
+| `base58` | Bitcoin: digits and letters without `0 O I l` | `2FvvaBo63` | 9 |
+| `base62` | `0-9 A-Z a-z` | `jiyu0Zu0` | 8 |
+| `base64url` | `A-Z a-z 0-9 - _`, no padding | `knQsqmuc` | 8 |
+| `base85` | RFC 1924: digits, letters and punctuation | <code>l5{MpYn%</code> | 8 |
+| `raw` | The bytes themselves | | 6 |
+
+* `base58` and `base62` treat the data as one big-endian number; each leading
+  zero byte is written as the first character of the alphabet.
+* `base64url` follows RFC 4648 and can be used in URLs and file names. Padding
+  is accepted when reading.
+* `base85` is the shortest text for longer values and matches Git and Python's
+  `base64.b85encode`. Quote it in shells.
+* `base64url` and `base85` text can start with `-`. Put `--` before such a value,
+  as in `smashat-cli decompress -f base85 -- <DATA>`, or pass it on standard
+  input.
+* `raw` handles a single record: `compress` writes the bytes to standard output
+  and `decompress` reads them from standard input. Windows PowerShell 5.1 alters
+  binary data in pipes and redirections, so use a text format there.
 
 ```sh
 # One address per line in, one result per line out
-cat addresses.txt | smashat-cli compress --format base64
+cat addresses.txt | smashat-cli compress --format base64url
 # JSON Lines or CSV for other programs
 cat addresses.txt | smashat-cli compress --details --output csv
 # How well does your own list compress?
 cat addresses.txt | smashat-cli stats
 ```
 
-`--format raw` handles the bytes of a single record: `compress` writes them to
-standard output and `decompress` reads them from standard input. Windows
-PowerShell 5.1 alters binary data in pipes and redirections, so use `hex` or
-`base64` there. The exit status is not zero if an input cannot be processed.
+The exit status is not zero if an input cannot be processed.
 
 ## Things to know
 
-* The output is at most one byte longer than the input. Lowercase addresses at
-  common providers compress best; unusual or mixed-case ones may barely shrink.
-* Addresses are preserved exactly, including case and non-ASCII characters.
-  They are not validated or normalized.
+* Case is not preserved. Domain names are case-insensitive, but the standard
+  allows a server to distinguish case in the part before the `@`; almost none
+  do. If yours does, do not use this library.
+* Apart from lowercasing, addresses are not validated or normalized.
+  Non-ASCII characters are kept.
+* The output is at most one byte longer than the lowercased address. Addresses
+  at common providers compress best.
 * The output is binary and does not record its own length. If you store several
   addresses together, keep the boundaries yourself.
 * There is no checksum: damaged data can decode to a different address.
@@ -118,82 +145,43 @@ PowerShell 5.1 alters binary data in pipes and redirections, so use `hex` or
 * Later releases are meant to keep reading data written by earlier ones, but not
   the other way round. The bytes produced for an address may change between
   releases, so do not compare them across versions, for example as lookup keys.
-* The design favours size over speed.
+* The design favours size over speed, and the code tables add about 100 KB to a
+  program.
 
 ## Compression ratio
 
-On 2,000 synthetic test addresses, 43,443 bytes of UTF-8 compress to 25,508
-bytes: **58.72%** of the original (a **41.28% reduction**, or **1.70:1**). The
+On 2,000 synthetic test addresses, 43,443 bytes of UTF-8 compress to 22,803
+bytes: **52.49%** of the original (a **47.51% reduction**, or **1.91:1**). The
 Huffman tables are not trained on these addresses. They mostly use company-like
 domains, so results depend on how common the domains in your own data are.
 
-| Header | Encoding | Count | Original bytes | Compressed bytes | Ratio |
-| --- | --- | ---: | ---: | ---: | ---: |
-| `00` | Literal | 0 | 0 | 0 | — |
-| `01` | Order-1 Huffman | 989 | 23,088 | 12,994 | 56.28% |
-| `08`–`0f` | 5-bit | 40 | 724 | 504 | 69.61% |
-| `10`–`13` | 6-bit | 7 | 108 | 91 | 84.26% |
-| `14` | Base-39 | 0 | 0 | 0 | — |
-| `15`–`18` | Base-39 with direct TLD | 722 | 15,063 | 9,054 | 60.11% |
-| `19` | Base-39 with extended TLD | 225 | 4,144 | 2,732 | 65.93% |
-| `20`–`2f` | Literal with domain | 0 | 0 | 0 | — |
-| `30`–`3f` | Base-39 with domain | 10 | 188 | 82 | 43.62% |
-| `40`–`7f` | 6-bit with domain | 1 | 16 | 7 | 43.75% |
-| `80`–`ff` | 5-bit with domain | 6 | 112 | 44 | 39.29% |
+| Encoding | Count | Original bytes | Compressed bytes | Ratio |
+| --- | ---: | ---: | ---: | ---: |
+| Context Huffman | 1,936 | 42,264 | 22,118 | 52.33% |
+| Flat Huffman | 64 | 1,179 | 685 | 58.10% |
+| Literal | 0 | 0 | 0 | — |
 
 ## Format
 
-The first byte selects the encoding; remaining bytes contain the payload. This
-format is specific to smashat and is not compatible with general-purpose
-compression formats.
+This format is specific to smashat and is not compatible with general-purpose
+compression formats. The first bits of the first byte select the encoding:
 
-| Header | Payload |
+| First byte | Encoding |
 | --- | --- |
-| `00` | Literal UTF-8 |
-| `01` | Order-1 Huffman bit stream (see below) |
-| `08`–`0f` | 5-bit packed address; low 3 bits are character count modulo 8 |
-| `10`–`13` | 6-bit packed address; low 2 bits are character count modulo 4 |
-| `14` | Base-39 packed address |
-| `15`–`18` | Base-39 packed address prefix; header selects `.com`, `.it`, `.org`, or `.net` |
-| `19` | Extended TLD: first payload byte selects a common suffix, followed by a Base-39 packed address prefix |
-| `20`–`2f` | Literal UTF-8 local part; low 4 bits select the domain |
-| `30`–`3f` | Base-39 packed local part; low 4 bits select the domain |
-| `40`–`7f` | 6-bit packed local part; bits 2–5 select the domain, low 2 bits are count modulo 4 |
-| `80`–`ff` | 5-bit packed local part; bits 3–6 select the domain, low 3 bits are count modulo 8 |
+| `00` | Literal: the following bytes are the lowercase address in UTF-8 |
+| `01`–`3f` | Reserved for future formats |
+| `40`–`7f` | Flat Huffman stream, starting after the two bits `01` |
+| `80`–`ff` | Context Huffman stream, starting after the bit `1` |
 
-The 5-bit and 6-bit packed characters are indices into the alphabets below,
-most significant bit first; unused low bits of the final byte must be zero.
+`compress` uses a Huffman stream only if it is shorter than the literal.
 
-* 5-bit: `abcdefghijklmnopqrstuvwxyz@._-+'`
-* 6-bit: ``abcdefghijklmnopqrstuvwxyz0123456789@._-+!#$%&'*\ /=?^`{|}~``
-  (there is no space between `\` and `/`).
-* Base-39: `abcdefghijklmnopqrstuvwxyz0123456789._-`; each group of three
-  indices is encoded as a big-endian 16-bit base-39 value. A final group of
-  two indices uses the same value plus `39^3` to mark its length; a single
-  remaining index is stored as one byte.
-* Base-39 address prefix (for the TLD headers): `abcdefghijklmnopqrstuvwxyz0123456789.@-`.
+### Huffman streams
 
-The direct TLD headers select `.com`, `.it`, `.org`, and `.net`. Extended TLD
-header `19` selects one of these suffixes by payload index:
-`.edu`, `.gov`, `.jp`, `.uk`, `.ru`, `.au`, `.cn`, `.de`, `.us`, `.fr`, `.co`,
-`.cz`, `.br`, `.pl`, `.cc`, `.me`.
-The same list also includes `.io`, `.nl`, `.be`, `.tv`, `.ca`, `.ch`, `.in`,
-`.info`, `.biz`, `.club`, `.xyz`, `.cloud`, `.app`, `.ai`, `.pro`, `.online`,
-`.dev`, `.shop`, `.site`, `.tech`.
+A stream is a sequence of canonical Huffman codes, most significant bit first.
+The symbols are:
 
-Domain indices, in order: `@gmail.com`, `@yahoo.com`, `@hotmail.com`,
-`@outlook.com`, `@icloud.com`, `@aol.com`, `@live.com`, `@msn.com`,
-`@protonmail.com`, `@proton.me`, `@me.com`, `@mac.com`, `@googlemail.com`,
-`@yahoo.co.uk`, `@hotmail.co.uk`, `@outlook.fr`.
-
-## Order-1 Huffman (header `01`)
-
-The payload is a stream of canonical Huffman codes, most significant bit first.
-The code table for each symbol is chosen by the previous character, with 33
-contexts: start of the address, each letter (case-insensitive), digits, `.`,
-`_`, `-`, `@`, and everything else. The symbols are:
-
-* a printable ASCII character;
+* a printable ASCII character other than an uppercase letter;
+* any other character, as an escape code followed by its UTF-8 bytes;
 * end of address;
 * a mail domain, followed by its code in a table of 120 domains such as
   `@gmail.com`, `@libero.it` or `@web.de`;
@@ -201,12 +189,20 @@ contexts: start of the address, each letter (case-insensitive), digits, `.`,
   `.com`, `.co.uk` or `.com.br`.
 
 The last three end the stream; the final byte is padded with zero bits.
-Addresses containing other characters use one of the other encodings.
+
+The two variants differ in the code table used for characters and for the three
+ending symbols:
+
+* **context**: the table depends on the two previous characters (each letter,
+  digits, `.`, `_`, `-`, `@` and everything else) and on whether an `@` has
+  already appeared;
+* **flat**: a single table where all letters and digits cost about the same, for
+  random-looking addresses.
 
 The code tables are in
 [`src/tables.rs`](https://github.com/mad4j/smashat/blob/main/src/tables.rs) and
-**are part of the wire format:** if they change, previously written `01` data
-can no longer be decoded correctly, so a changed model needs a new header.
+**are part of the wire format:** if they change, previously written data can no
+longer be decoded correctly, so a changed model needs a new first byte.
 
 ## Development
 

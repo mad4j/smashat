@@ -37,23 +37,57 @@ fn text_formats_round_trip_through_pipes() {
     let addresses = "alice@gmail.com\nMario.Rossi+news@example.co.uk\n用户@gmail.com\n";
     // A byte order mark, CRLF endings and blank lines are not part of the addresses.
     let input = format!("\u{feff}{}\r\n", addresses.replace('\n', "\r\n"));
-    for format in ["hex", "base52", "base64"] {
+    for format in ["hex", "base58", "base62", "base64url", "base85"] {
         let compressed = stdout(&["compress", "--format", format], input.as_bytes());
         assert_eq!(compressed.lines().count(), 3);
         let restored = stdout(&["decompress", "--format", format], compressed.as_bytes());
-        assert_eq!(restored, addresses);
+        assert_eq!(restored, addresses.to_lowercase());
     }
 }
 
 #[test]
-fn base52_uses_letters_and_keeps_leading_zero_bytes() {
-    // The literal encoding of "A" is the bytes 00 41, and "" is just 00.
-    for (address, text) in [("A", "ABN"), ("", "A")] {
-        let compressed = stdout(&["compress", "-f", "base52", address], b"");
-        assert_eq!(compressed, format!("{text}\n"));
-        let restored = stdout(&["decompress", "-f", "base52", text], b"");
-        assert_eq!(restored, format!("{address}\n"));
+fn reports_addresses_in_lowercase() {
+    let record = json(&stdout(
+        &["compress", "-d", "-o", "json", "Mario.Rossi@Libero.IT"],
+        b"",
+    ));
+    assert_eq!(record["address"], "mario.rossi@libero.it");
+}
+
+#[test]
+fn text_formats_match_reference_encodings() {
+    // Expected values computed with other implementations of each format.
+    for (address, format, text) in [
+        ("mario.rossi@libero.it", "hex", "92742caa6b9c"),
+        ("mario.rossi@libero.it", "base58", "2FvvaBo63"),
+        ("mario.rossi@libero.it", "base62", "jiyu0Zu0"),
+        ("mario.rossi@libero.it", "base64url", "knQsqmuc"),
+        ("mario.rossi@libero.it", "base85", "l5{MpYn%"),
+        // The literal encoding of "a" starts with a zero byte.
+        ("a", "base58", "12g"),
+        ("a", "base62", "01Z"),
+    ] {
+        let compressed = stdout(&["compress", "-f", format, address], b"");
+        assert_eq!(compressed, format!("{text}\n"), "{format}");
+        let restored = stdout(&["decompress", "-f", format, text], b"");
+        assert_eq!(restored, format!("{address}\n"), "{format}");
     }
+}
+
+#[test]
+fn values_starting_with_a_hyphen_follow_a_separator() {
+    let address = "ogeevej@posterous.com";
+    let text = "-d3jT-OWIReIAA";
+    assert_eq!(
+        stdout(&["compress", "-f", "base64url", address], b""),
+        format!("{text}\n")
+    );
+    assert_eq!(
+        stdout(&["decompress", "-f", "base64url", "--", text], b""),
+        format!("{address}\n")
+    );
+    // Options may still come after values.
+    assert!(stdout(&["decompress", "84f0c0", "-d"], b"").contains("alice@gmail.com"));
 }
 
 #[test]
@@ -71,23 +105,23 @@ fn raw_format_writes_and_reads_the_compressed_bytes() {
 fn details_describe_the_encoding_in_every_layout() {
     let address = "mario.rossi@libero.it";
     let text = stdout(&["compress", "--details", address], b"");
-    assert!(text.contains("21 -> 9 bytes (42.86% of the original)"));
-    assert!(text.contains("order-1 Huffman (header 01)"));
+    assert!(text.contains("21 -> 6 bytes (28.57% of the original)"));
+    assert!(text.contains("encoding:   context Huffman"));
 
     let record = json(&stdout(&["compress", "-d", "-o", "json", address], b""));
     assert_eq!(record["address"], address);
     assert_eq!(record["original_bytes"], 21);
-    assert_eq!(record["compressed_bytes"], 9);
-    assert_eq!(record["ratio_percent"], 42.86);
-    assert_eq!(record["encoding"], "order-1 Huffman");
+    assert_eq!(record["compressed_bytes"], 6);
+    assert_eq!(record["ratio_percent"], 28.57);
+    assert_eq!(record["encoding"], "context Huffman");
 
     let data = record["compressed"].as_str().unwrap();
     let csv = stdout(&["decompress", "-d", "-o", "csv", data], b"");
     assert_eq!(
         csv,
         format!(
-            "address,compressed,original_bytes,compressed_bytes,ratio_percent,encoding,header\n\
-             {address},{data},21,9,42.86,order-1 Huffman,01\n"
+            "address,compressed,original_bytes,compressed_bytes,ratio_percent,encoding\n\
+             {address},{data},21,6,28.57,context Huffman\n"
         )
     );
 }
@@ -129,9 +163,10 @@ fn stats_totals_match_the_library() {
 fn reports_invalid_requests() {
     for (arguments, message) in [
         (&["decompress", "zz"][..], "input 1: invalid hexadecimal"),
-        (&["decompress", "0041", "02"], "input 2: invalid compressed"),
-        (&["decompress", "-f", "base64", "*"], "invalid Base64"),
-        (&["decompress", "-f", "base52", "AB1"], "invalid Base52"),
+        (&["decompress", "0061", "02"], "input 2: invalid compressed"),
+        (&["decompress", "0041"], "input 1: invalid compressed"),
+        (&["decompress", "-f", "base85", "*"], "invalid Base85"),
+        (&["decompress", "-f", "base58", "0"], "invalid Base58"),
         (&["decompress", "-f", "raw", "00"], "standard input only"),
         (&["compress", "-f", "raw", "a", "b"], "exactly one address"),
         (&["compress", "-f", "raw", "-d", "a"], "cannot be combined"),
