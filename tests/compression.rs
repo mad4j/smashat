@@ -21,35 +21,111 @@ fn round_trips_exactly() {
     }
 }
 
+/// Outputs written before header 01 existed must stay readable.
+#[test]
+fn decodes_previously_written_encodings() {
+    for (encoded, address) in [
+        (&[0x00, 0x41][..], "A"),
+        (
+            &[
+                0x0c, 0x95, 0x1e, 0xf7, 0x46, 0x7e, 0x69, 0x2d, 0x2d, 0x09, 0xcc, 0x78, 0x1b, 0x80,
+            ],
+            "support+news@company",
+        ),
+        (
+            &[
+                0x12, 0xa6, 0x9a, 0x69, 0xa6, 0x9a, 0x69, 0xcf, 0x3c, 0xf3, 0xcf, 0x3c, 0xf3, 0xcf,
+                0x30,
+            ],
+            "!!!!!!!!??????????",
+        ),
+        (
+            &[0x14, 0x00, 0x29, 0xa4, 0xcc, 0x00, 0x29, 0xa4, 0xcc],
+            "abc123abc123",
+        ),
+        (
+            &[
+                0x15, 0x6e, 0x0d, 0x5b, 0x52, 0x75, 0x45, 0xdc, 0x88, 0x01, 0xe3, 0xe9, 0x68,
+            ],
+            "support24@example.com",
+        ),
+        (
+            &[0x16, 0x31, 0x88, 0x58, 0xd1, 0x95, 0xc5, 0x4d, 0xb2],
+            "info@azienda.it",
+        ),
+        (
+            &[
+                0x17, 0x2a, 0x3e, 0x43, 0xa2, 0x4b, 0x1a, 0x0e, 0x10, 0x59, 0x2c, 0x18,
+            ],
+            "hello@my-company.org",
+        ),
+        (
+            &[
+                0x18, 0x71, 0x7f, 0x4b, 0xaa, 0xab, 0x61, 0x6b, 0x9f, 0x7d, 0xff, 0x04,
+            ],
+            "team2026@service.net",
+        ),
+        (
+            &[0x19, 0x01, 0x31, 0x88, 0x58, 0xd1, 0x95, 0xc5, 0x4d, 0xb2],
+            "info@azienda.gov",
+        ),
+        (&[0x20, 0x41, 0x4c, 0x49, 0x43, 0x45], "ALICE@gmail.com"),
+        (
+            &[0x33, 0x4b, 0xef, 0x0e, 0x20, 0x9e, 0xde],
+            "m4rco2026@outlook.com",
+        ),
+        (
+            &[
+                0x43, 0x51, 0x21, 0x11, 0xa5, 0x44, 0x84, 0x46, 0x95, 0x12, 0x11, 0x1a, 0x40,
+            ],
+            "user!user!user!@gmail.com",
+        ),
+        (&[0x86, 0x02, 0xd0, 0x22, 0x00], "alicea@gmail.com"),
+    ] {
+        assert_eq!(decompress(encoded).unwrap(), address);
+    }
+}
+
 #[test]
 fn compresses_common_domains_and_alphabets() {
-    let gmail = compress("alicea@gmail.com");
-    assert_eq!(gmail.len(), 5);
-    assert_eq!(gmail[0] & 0x80, 0x80);
-    let numeric = compress("alice123@example.com");
-    assert_eq!(numeric[0], 0x15);
-    assert!(numeric.len() < "alice123@example.com".len());
-    let radix39 = compress("m4rco2026@outlook.com");
-    assert_eq!(radix39[0], 0x33);
-    assert_eq!(radix39.len(), 7);
-    assert_eq!(decompress(&radix39).unwrap(), "m4rco2026@outlook.com");
-    let unicode_local = compress("用户@gmail.com");
-    assert_eq!(unicode_local[0], 0x20);
-    assert!(unicode_local.len() < "用户@gmail.com".len());
+    for (address, max_len) in [
+        ("alicea@gmail.com", 5),
+        ("alice123@example.com", 13),
+        ("m4rco2026@outlook.com", 7),
+        ("用户@gmail.com", 7),
+    ] {
+        let encoded = compress(address);
+        assert!(encoded.len() <= max_len, "{address}: {}", encoded.len());
+        assert_eq!(decompress(&encoded).unwrap(), address);
+    }
     assert_eq!(compress("A"), b"\0A");
 }
 
 #[test]
-fn compresses_common_tld_suffixes() {
-    for (address, header, expected_len) in [
-        ("support24@example.com", 0x15, 13),
-        ("info@azienda.it", 0x16, 9),
-        ("hello@my-company.org", 0x17, 12),
-        ("team2026@service.net", 0x18, 12),
+fn huffman_shortens_typical_addresses() {
+    // The second value is the length produced without header 01.
+    for (address, previous_len) in [
+        ("mario.rossi@libero.it", 13),
+        ("jennifer.smith@comcast.net", 18),
+        ("giulia.bianchi@virgilio.it", 18),
     ] {
         let encoded = compress(address);
-        assert_eq!(encoded[0], header);
-        assert_eq!(encoded.len(), expected_len);
+        assert_eq!(encoded[0], 0x01, "{address}");
+        assert!(encoded.len() < previous_len, "{address}: {}", encoded.len());
+        assert_eq!(decompress(&encoded).unwrap(), address);
+    }
+}
+
+#[test]
+fn compresses_common_tld_suffixes() {
+    for (address, max_len) in [
+        ("support24@example.com", 13),
+        ("info@azienda.it", 9),
+        ("hello@my-company.org", 12),
+        ("team2026@service.net", 12),
+    ] {
+        let encoded = compress(address);
+        assert!(encoded.len() <= max_len, "{address}: {}", encoded.len());
         assert_eq!(decompress(&encoded).unwrap(), address);
     }
 }
@@ -72,7 +148,7 @@ fn compresses_extended_common_tld_suffixes() {
 #[test]
 fn packed_lengths_and_padding_round_trip() {
     let generic_radix = compress(&"abc123".repeat(10));
-    assert_eq!(generic_radix[0], 0x14);
+    assert!(generic_radix.len() <= 41);
 
     for length in 0..100 {
         for alphabet in [
@@ -110,16 +186,19 @@ fn all_dictionary_entries_round_trip() {
         "outlook.fr",
     ];
     for (index, domain) in domains.iter().enumerate() {
-        for (local, expected_header) in [
-            ("alicea", 0x80 | (index as u8) << 3 | 6),
-            ("a1b2c3", 0x30 | index as u8),
-            ("用户", 0x20 | index as u8),
-            ("m4rco2026", 0x30 | index as u8),
+        let index = index as u8;
+        // One 'a' in each of the four domain-dictionary formats.
+        for encoded in [
+            [0x20 | index, b'a'],
+            [0x30 | index, 0],
+            [0x40 | index << 2 | 1, 0],
+            [0x80 | index << 3 | 1, 0],
         ] {
+            assert_eq!(decompress(&encoded).unwrap(), format!("a@{domain}"));
+        }
+        for local in ["alicea", "a1b2c3", "用户", "m4rco2026"] {
             let address = format!("{local}@{domain}");
-            let encoded = compress(&address);
-            assert_eq!(encoded[0], expected_header);
-            assert_eq!(decompress(&encoded).unwrap(), address);
+            assert_eq!(decompress(&compress(&address)).unwrap(), address);
         }
     }
 }

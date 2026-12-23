@@ -9,7 +9,7 @@ const MOCK_DATA_FILES: [&str; 2] = [
 fn mock_data_addresses_round_trip_with_bounded_size() {
     let mut original_bytes = 0;
     let mut compressed_bytes = 0;
-    let mut encodings = [EncodingTotals::default(); 10];
+    let mut encodings = [EncodingTotals::default(); 11];
     let mut address_count = 0;
     let mut tld_5_bit_bytes = 0;
     let mut tld_6_bit_bytes = 0;
@@ -48,6 +48,7 @@ fn mock_data_addresses_round_trip_with_bounded_size() {
             compressed_bytes += encoded.len();
             let encoding = match encoded[0] {
                 0x00 => 0,
+                0x01 => 10,
                 0x08..=0x0f => 1,
                 0x10..=0x13 => 2,
                 0x14 => 3,
@@ -86,6 +87,7 @@ fn mock_data_addresses_round_trip_with_bounded_size() {
     println!("| --- | --- | ---: | ---: | ---: | ---: |");
     for (name, header, total) in [
         ("Literal", "`00`", encodings[0]),
+        ("Order-1 Huffman", "`01`", encodings[10]),
         ("5-bit", "`08`-`0f`", encodings[1]),
         ("6-bit", "`10`-`13`", encodings[2]),
         ("Base-39", "`14`", encodings[3]),
@@ -106,12 +108,8 @@ fn mock_data_addresses_round_trip_with_bounded_size() {
             total.count, total.original_bytes, total.compressed_bytes
         );
     }
-    println!(
-        "5-bit TLD: {tld_5_bit_bytes} hypothetical bytes, {tld_5_bit_wins} smaller encodings"
-    );
-    println!(
-        "6-bit TLD: {tld_6_bit_bytes} hypothetical bytes, {tld_6_bit_wins} smaller encodings"
-    );
+    println!("5-bit TLD: {tld_5_bit_bytes} hypothetical bytes, {tld_5_bit_wins} smaller encodings");
+    println!("6-bit TLD: {tld_6_bit_bytes} hypothetical bytes, {tld_6_bit_wins} smaller encodings");
 }
 
 const FIVE_BIT: &[u8] = b"abcdefghijklmnopqrstuvwxyz@._-+'";

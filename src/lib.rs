@@ -4,6 +4,9 @@
 
 use std::fmt;
 
+mod huffman;
+mod tables;
+
 const FIVE_BIT: &[u8] = b"abcdefghijklmnopqrstuvwxyz@._-+'";
 const SIX_BIT: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789@._-+!#$%&'*\\/=?^`{|}~";
 const BASE39: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789._-";
@@ -28,10 +31,9 @@ const DOMAINS: [&str; 16] = [
 ];
 const TLD_SUFFIXES: [&str; 4] = [".com", ".it", ".org", ".net"];
 const EXTENDED_TLD_SUFFIXES: [&str; 36] = [
-    ".edu", ".gov", ".jp", ".uk", ".ru", ".au", ".cn", ".de", ".us", ".fr",
-    ".co", ".cz", ".br", ".pl", ".cc", ".me", ".io", ".nl", ".be", ".tv",
-    ".ca", ".ch", ".in", ".info", ".biz", ".club", ".xyz", ".cloud", ".app",
-    ".ai", ".pro", ".online", ".dev", ".shop", ".site", ".tech",
+    ".edu", ".gov", ".jp", ".uk", ".ru", ".au", ".cn", ".de", ".us", ".fr", ".co", ".cz", ".br",
+    ".pl", ".cc", ".me", ".io", ".nl", ".be", ".tv", ".ca", ".ch", ".in", ".info", ".biz", ".club",
+    ".xyz", ".cloud", ".app", ".ai", ".pro", ".online", ".dev", ".shop", ".site", ".tech",
 ];
 
 /// An invalid or unsupported compressed representation.
@@ -50,8 +52,8 @@ impl std::error::Error for DecodeError {}
 ///
 /// Any UTF-8 string can be encoded and is restored exactly by [`decompress`].
 /// The shortest available representation is selected, including literal,
-/// 5-bit, 6-bit, and base-39 encodings, so the result is at most one byte
-/// longer than the input.
+/// 5-bit, 6-bit, base-39, and order-1 Huffman encodings, so the result is at
+/// most one byte longer than the input.
 pub fn compress(address: &str) -> Vec<u8> {
     let mut best = Vec::with_capacity(address.len() + 1);
     best.push(0);
@@ -85,6 +87,8 @@ pub fn compress(address: &str) -> Vec<u8> {
             consider_base39(&mut best, local, BASE39, 0x30 | index as u8);
         }
     }
+    // Considered last so that ties keep the simpler encodings.
+    huffman::consider(&mut best, address);
     best
 }
 
@@ -158,6 +162,7 @@ pub fn decompress(encoded: &[u8]) -> Result<String, DecodeError> {
     let (&header, payload) = encoded.split_first().ok_or(DecodeError)?;
     let (bytes, domain) = match header {
         0 => (payload.to_vec(), None),
+        huffman::HEADER => return huffman::decode(payload),
         0x08..=0x0f => (unpack(payload, FIVE_BIT, 5, header & 7)?, None),
         0x10..=0x13 => (unpack(payload, SIX_BIT, 6, header & 3)?, None),
         0x14 => (unpack_base39(payload, BASE39)?, None),
@@ -170,10 +175,7 @@ pub fn decompress(encoded: &[u8]) -> Result<String, DecodeError> {
             let suffix = EXTENDED_TLD_SUFFIXES
                 .get(suffix_index as usize)
                 .ok_or(DecodeError)?;
-            (
-                unpack_base39(payload, BASE39_ADDRESS)?,
-                Some(*suffix),
-            )
+            (unpack_base39(payload, BASE39_ADDRESS)?, Some(*suffix))
         }
         0x20..=0x2f => (payload.to_vec(), Some(DOMAINS[(header & 15) as usize])),
         0x30..=0x3f => (
