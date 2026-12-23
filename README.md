@@ -17,6 +17,14 @@ Addresses are not validated, normalized, or made deliverable: arbitrary UTF-8,
 including case and internationalized addresses, is preserved exactly.
 `decompress` returns an error on malformed or unsupported data.
 
+## Tests
+
+Run the complete test suite with `cargo test --locked`. The Faker reference
+test generates 2,000 email addresses using a fixed seed, checks exact
+compression/decompression round trips, and verifies that the encoded result
+is at most one byte longer than the original. Faker and its random number
+generator are development-only dependencies.
+
 ## Format
 
 The first byte selects the encoding; remaining bytes contain the payload. This
