@@ -2,7 +2,7 @@
   <img src="smashat.png" alt="smashat logo: an envelope squeezed in a press" width="200">
 </p>
 
-# smashat
+# Smash@
 
 [![crates.io](https://img.shields.io/crates/v/smashat.svg)](https://crates.io/crates/smashat)
 [![docs.rs](https://docs.rs/smashat/badge.svg)](https://docs.rs/smashat)
