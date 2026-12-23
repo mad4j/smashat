@@ -3,10 +3,12 @@
 
 The tables are part of the wire format: changing them makes already compressed
 data undecodable. The model is trained on synthetic addresses built from public
-sources; the test corpus in tests/data is never read.
+sources, listed with their licenses in NOTICE; the test corpus in tests/data is
+never read.
 
     python tools/generate_huffman_tables.py                    # rebuild the tables
-    python tools/generate_huffman_tables.py --refresh-domains  # re-read the rankings
+    python tools/generate_huffman_tables.py --refresh-domains  # re-read the mail domain ranking
+    python tools/generate_huffman_tables.py --refresh-sites    # re-read the website ranking
 """
 
 import argparse
@@ -23,20 +25,23 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DOMAIN_CSV = ROOT / "tools" / "email_domains.csv"
+WEB_DOMAINS = ROOT / "tools" / "web_domains.txt"
 OUTPUT = ROOT / "src" / "tables.rs"
 CACHE = Path(tempfile.gettempdir()) / "smashat-tables"
 
+# Majestic Million, CC BY 3.0. It changes daily, so a snapshot is committed.
+MAJESTIC = "https://downloads.majestic.com/majestic_million.csv"
+WEB_DOMAIN_COUNT = 20_000
+
 GITHUB = "https://raw.githubusercontent.com/"
 WORLD = GITHUB + "sigpwned/popular-names-by-country-dataset/eb62e13d4d62dd96cdfae79d293a02066352205f/"
-# Name datasets and the Tranco list are pinned so that rebuilding is reproducible.
+# Name datasets are pinned so that rebuilding is reproducible.
 SOURCES = {
     "gmass.html": "https://assets.gmass.co/domains",
-    "myaddr.html": "https://email-verify.my-addr.com/list-of-most-popular-email-domains.php",
     "surnames.csv": GITHUB + "fivethirtyeight/data/4c1ff5e3aef1816ae04af63218015066e186c147/most-common-name/surnames.csv",
     "forenames.csv": GITHUB + "hadley/data-baby-names/b6525579cf7d2816e77fa885299445d15a09c906/baby-names.csv",
     "world-surnames.csv": WORLD + "common-surnames-by-country.csv",
     "world-forenames.csv": WORLD + "common-forenames-by-country.csv",
-    "tranco.csv": "https://tranco-list.eu/download/WNLP9/100000",
 }
 
 # Ranked by GMass because of its own senders' traffic, but not public mailbox providers.
@@ -46,10 +51,13 @@ NOT_MAILBOX = set(
     "nic.in pindotmedia.com remax.net shawinc.com statefarm.com ubs.com umich.edu "
     "wellsfargo.com westpac.com.au".split()
 )
-# Widespread providers, kept even if a ranking omits them.
+# Widespread providers chosen by hand, kept even if the ranking omits them.
 EXTRA_DOMAINS = (
     "gmail.com yahoo.com hotmail.com outlook.com icloud.com aol.com live.com msn.com "
-    "protonmail.com proton.me me.com mac.com googlemail.com yahoo.co.uk hotmail.co.uk outlook.fr"
+    "protonmail.com proton.me me.com mac.com googlemail.com yahoo.co.uk hotmail.co.uk outlook.fr "
+    "virgilio.it tiscali.it tin.it fastwebnet.it poste.it email.it "
+    "free.fr sfr.fr laposte.net gmx.net gmx.com freenet.de terra.com.br bol.com.br "
+    "yandex.com zoho.com fastmail.com 126.com sky.com"
 ).split()
 # Endings that are always suffix symbols, however rare they are among websites.
 KNOWN_SUFFIXES = (
@@ -102,29 +110,40 @@ def rows(name):
 
 
 def refresh_domains():
-    for name in ("gmass.html", "myaddr.html"):
-        (CACHE / name).unlink(missing_ok=True)
+    (CACHE / "gmass.html").unlink(missing_ok=True)
     gmass = dict(
         re.findall(
             r'class="domain-name">([^<]+)</span>\s*<span class="domain-volume">([\d,]+)',
             fetch("gmass.html"),
         )
     )
-    myaddr = dict(re.findall(r"<td>([a-z0-9.\-]+)</td><td>([\d.]+)% </td>", fetch("myaddr.html")))
-    if len(gmass) != 100 or len(myaddr) != 100:
-        raise SystemExit(f"unexpected ranking sizes: {len(gmass)} and {len(myaddr)}")
+    if len(gmass) != 100:
+        raise SystemExit(f"unexpected ranking size: {len(gmass)}")
     total = sum(int(value.replace(",", "")) for value in gmass.values())
     table = []
-    for domain in (set(gmass) | set(myaddr) | set(EXTRA_DOMAINS)) - NOT_MAILBOX:
+    for domain in (set(gmass) | set(EXTRA_DOMAINS)) - NOT_MAILBOX:
         messages = gmass.get(domain, "").replace(",", "")
-        percent = myaddr.get(domain, "")
-        share = (int(messages or 0) / total + float(percent or 0) / 100) / 2
-        table.append((max(share, 0.0001), domain, messages, percent))
+        share = int(messages or 0) / total
+        table.append((max(share, 0.0001), domain, messages))
     table.sort(key=lambda row: (-row[0], row[1]))
     with DOMAIN_CSV.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.writer(handle, lineterminator="\n")
-        writer.writerow(["domain", "weight", "gmass_messages", "myaddr_percent"])
-        writer.writerows((domain, f"{share:.6f}", g, m) for share, domain, g, m in table)
+        writer.writerow(["domain", "weight", "gmass_messages"])
+        writer.writerows((domain, f"{share:.6f}", g) for share, domain, g in table)
+
+
+def refresh_sites():
+    request = urllib.request.Request(MAJESTIC, headers={"User-Agent": "Mozilla/5.0"})
+    sites = []
+    # The full list is large and ordered by rank, so stop after the first rows.
+    with urllib.request.urlopen(request, timeout=120) as response:
+        for row in csv.DictReader(io.TextIOWrapper(response, encoding="utf-8-sig")):
+            domain = row["Domain"].lower()
+            if all(char in SYMBOL for char in domain):
+                sites.append(domain)
+            if len(sites) == WEB_DOMAIN_COUNT:
+                break
+    WEB_DOMAINS.write_text("".join(f"{site}\n" for site in sites), encoding="utf-8", newline="\n")
 
 
 def ascii_name(name):
@@ -297,19 +316,23 @@ def rust_strings(name, doc, values):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--refresh-domains", action="store_true")
+    parser.add_argument("--refresh-sites", action="store_true")
     CACHE.mkdir(exist_ok=True)
-    if parser.parse_args().refresh_domains:
+    arguments = parser.parse_args()
+    if arguments.refresh_domains:
         refresh_domains()
+    if arguments.refresh_sites:
+        refresh_sites()
 
     with DOMAIN_CSV.open(newline="", encoding="utf-8") as handle:
         weights = {row["domain"]: float(row["weight"]) for row in csv.DictReader(handle)}
 
-    sites = [line.split(",")[1] for line in fetch("tranco.csv").split()]
+    sites = WEB_DOMAINS.read_text(encoding="utf-8").split()
     frequency = Counter(suffix_of(site) for site in sites)
     suffixes = [s for s, _ in frequency.most_common(80)]
     suffixes += [s for s in KNOWN_SUFFIXES if s not in suffixes]
 
-    tables, indices = context_tables(train(weights, suffixes, sites[:20_000]))
+    tables, indices = context_tables(train(weights, suffixes, sites))
 
     source = (
         "// Generated by tools/generate_huffman_tables.py; do not edit.\n"

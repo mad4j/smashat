@@ -16,6 +16,7 @@ include = [
     "/CHANGELOG.md",
     "/LICENSE-MIT",
     "/LICENSE-APACHE",
+    "/NOTICE",
 ]
 
 [dependencies]

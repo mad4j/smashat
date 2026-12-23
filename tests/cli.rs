@@ -58,11 +58,11 @@ fn reports_addresses_in_lowercase() {
 fn text_formats_match_reference_encodings() {
     // Expected values computed with other implementations of each format.
     for (address, format, text) in [
-        ("mario.rossi@libero.it", "hex", "92742caa6b9c"),
-        ("mario.rossi@libero.it", "base58", "2FvvaBo63"),
-        ("mario.rossi@libero.it", "base62", "jiyu0Zu0"),
-        ("mario.rossi@libero.it", "base64url", "knQsqmuc"),
-        ("mario.rossi@libero.it", "base85", "l5{MpYn%"),
+        ("mario.rossi@libero.it", "hex", "92742caa6bb6"),
+        ("mario.rossi@libero.it", "base58", "2FvvaBo6V"),
+        ("mario.rossi@libero.it", "base62", "jiyu0ZuQ"),
+        ("mario.rossi@libero.it", "base64url", "knQsqmu2"),
+        ("mario.rossi@libero.it", "base85", "l5{MpYqk"),
         // The literal encoding of "a" starts with a zero byte.
         ("a", "base58", "12g"),
         ("a", "base62", "01Z"),
@@ -77,7 +77,7 @@ fn text_formats_match_reference_encodings() {
 #[test]
 fn values_starting_with_a_hyphen_follow_a_separator() {
     let address = "ogeevej@posterous.com";
-    let text = "-d3jT-OWIReIAA";
+    let text = "-d3jT-OXjEYMgA";
     assert_eq!(
         stdout(&["compress", "-f", "base64url", address], b""),
         format!("{text}\n")

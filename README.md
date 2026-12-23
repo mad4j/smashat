@@ -23,7 +23,7 @@ them one at a time:
 | --- | ---: | ---: |
 | `alice@gmail.com` | 15 | 3 |
 | `mario.rossi@libero.it` | 21 | 6 |
-| `jennifer.smith@comcast.net` | 26 | 7 |
+| `jennifer.smith@comcast.net` | 26 | 6 |
 | `info@example.com` | 16 | 6 |
 | `j.smith+news@company.co.uk` | 26 | 12 |
 
@@ -78,14 +78,14 @@ skipping empty lines.
 
 ```console
 $ smashat-cli compress Mario.Rossi@libero.it
-92742caa6b9c
+92742caa6bb6
 
-$ smashat-cli decompress 92742caa6b9c
+$ smashat-cli decompress 92742caa6bb6
 mario.rossi@libero.it
 
 $ smashat-cli compress --details mario.rossi@libero.it
 address:    mario.rossi@libero.it
-compressed: 92742caa6b9c
+compressed: 92742caa6bb6
 size:       21 -> 6 bytes (28.57% of the original)
 encoding:   context Huffman
 ```
@@ -97,11 +97,11 @@ The same `--format` is used to write data with `compress` and to read it with
 
 | Format | Alphabet | Example | Characters |
 | --- | --- | --- | ---: |
-| `hex` | `0-9 a-f` | `92742caa6b9c` | 12 |
-| `base58` | Bitcoin: digits and letters without `0 O I l` | `2FvvaBo63` | 9 |
-| `base62` | `0-9 A-Z a-z` | `jiyu0Zu0` | 8 |
-| `base64url` | `A-Z a-z 0-9 - _`, no padding | `knQsqmuc` | 8 |
-| `base85` | RFC 1924: digits, letters and punctuation | <code>l5{MpYn%</code> | 8 |
+| `hex` | `0-9 a-f` | `92742caa6bb6` | 12 |
+| `base58` | Bitcoin: digits and letters without `0 O I l` | `2FvvaBo6V` | 9 |
+| `base62` | `0-9 A-Z a-z` | `jiyu0ZuQ` | 8 |
+| `base64url` | `A-Z a-z 0-9 - _`, no padding | `knQsqmu2` | 8 |
+| `base85` | RFC 1924: digits, letters and punctuation | <code>l5{MpYqk</code> | 8 |
 | `raw` | The bytes themselves | | 6 |
 
 * `base58` and `base62` treat the data as one big-endian number; each leading
@@ -150,15 +150,15 @@ The exit status is not zero if an input cannot be processed.
 
 ## Compression ratio
 
-On 2,000 synthetic test addresses, 43,443 bytes of UTF-8 compress to 22,803
-bytes: **52.49%** of the original (a **47.51% reduction**, or **1.91:1**). The
+On 2,000 synthetic test addresses, 43,443 bytes of UTF-8 compress to 22,590
+bytes: **52.00%** of the original (a **48.00% reduction**, or **1.92:1**). The
 Huffman tables are not trained on these addresses. They mostly use company-like
 domains, so results depend on how common the domains in your own data are.
 
 | Encoding | Count | Original bytes | Compressed bytes | Ratio |
 | --- | ---: | ---: | ---: | ---: |
-| Context Huffman | 1,936 | 42,264 | 22,118 | 52.33% |
-| Flat Huffman | 64 | 1,179 | 685 | 58.10% |
+| Context Huffman | 1,944 | 42,416 | 22,007 | 51.88% |
+| Flat Huffman | 56 | 1,027 | 583 | 56.77% |
 | Literal | 0 | 0 | 0 | — |
 
 ## Format
@@ -183,9 +183,9 @@ The symbols are:
 * a printable ASCII character other than an uppercase letter;
 * any other character, as an escape code followed by its UTF-8 bytes;
 * end of address;
-* a mail domain, followed by its code in a table of 120 domains such as
+* a mail domain, followed by its code in a table of 101 domains such as
   `@gmail.com`, `@libero.it` or `@web.de`;
-* a domain ending, followed by its code in a table of 84 suffixes such as
+* a domain ending, followed by its code in a table of 88 suffixes such as
   `.com`, `.co.uk` or `.com.br`.
 
 The last three end the stream; the final byte is padded with zero bits.

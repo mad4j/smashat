@@ -1,0 +1,26 @@
+smashat
+Copyright (c) 2026 Daniele Olmisani
+
+The code tables in src/tables.rs are statistics computed from the third-party
+data listed below. The data was transformed: names were reduced to lowercase
+ASCII letters and combined into synthetic email addresses, and only Huffman code
+lengths, mail domains and domain endings are distributed with the library.
+
+* US surname frequencies: "most-common-name" data by FiveThirtyEight, licensed
+  under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/).
+  https://github.com/fivethirtyeight/data/tree/master/most-common-name
+
+* Website domains: Majestic Million by Majestic, licensed under CC BY 3.0
+  (https://creativecommons.org/licenses/by/3.0/).
+  https://majestic.com/reports/majestic-million
+  An extract of the first 20,000 domains is kept in tools/web_domains.txt.
+
+* US first name frequencies: hadley/data-baby-names, aggregated from data of the
+  US Social Security Administration.
+  https://github.com/hadley/data-baby-names
+
+* International names: popular-names-by-country-dataset by sigpwned, CC0 1.0.
+  https://github.com/sigpwned/popular-names-by-country-dataset
+
+* Mail domain ranking: GMass, "Email deliverability statistics by domain".
+  https://assets.gmass.co/domains
