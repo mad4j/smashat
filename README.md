@@ -25,6 +25,31 @@ compression/decompression round trips, and verifies that the encoded result
 is at most one byte longer than the original. Faker and its random number
 generator are development-only dependencies.
 
+### Faker reference results
+
+With the versions in `Cargo.lock` and seed `0x5a45_4d41_5348`, the test
+generates 1,000 `SafeEmail` and 1,000 `FreeEmail` addresses. Their combined
+UTF-8 size is 41,146 bytes; the compressed size, including one header byte per
+address, is 19,916 bytes. The aggregate compressed/original ratio is **48.40%**
+(a **51.60% reduction**, or **2.07:1** original/compressed).
+
+| Selected encoding | Addresses | Share |
+| --- | ---: | ---: |
+| Base-39 with TLD suffix | 1,000 | 50.00% |
+| 5-bit with domain dictionary | 989 | 49.45% |
+| Base-39 with domain dictionary | 6 | 0.30% |
+| 6-bit with domain dictionary | 5 | 0.25% |
+| Other encodings | 0 | 0.00% |
+
+Counts are based on the selected header, not all applicable encodings; equal
+length candidates retain the first encoding considered. These results describe
+this synthetic corpus, not compression ratios for all email addresses.
+Reproduce the byte totals and encoding counts with:
+
+```sh
+cargo test --locked --test faker_reference -- --nocapture
+```
+
 ## Format
 
 The first byte selects the encoding; remaining bytes contain the payload. This
