@@ -1,12 +1,12 @@
-<p align="center">
-  <img src="smashat.png" alt="smashat logo: an envelope squeezed in a press" width="200">
-</p>
-
 # Smash@
 
 [![crates.io](https://img.shields.io/crates/v/smashat.svg)](https://crates.io/crates/smashat)
 [![docs.rs](https://docs.rs/smashat/badge.svg)](https://docs.rs/smashat)
 [![license](https://img.shields.io/crates/l/smashat.svg)](#license)
+
+<p align="center">
+  <img src="smashat.png" alt="smashat logo: an envelope squeezed in a press" width="200">
+</p>
 
 Compression for individual email addresses, written in Rust: a library with no
 dependencies and no `unsafe` code, plus an optional
