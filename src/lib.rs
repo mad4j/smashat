@@ -1,11 +1,33 @@
-//! Lossless, compact encoding for individual email address strings.
+//! Lossless compression for individual email address strings.
 //!
-//! See the crate README for the wire format and usage examples.
+//! [`compress`] tries several encodings and keeps the shortest one, so the
+//! output is never more than one byte longer than the input. [`decompress`]
+//! restores the original string exactly.
+//!
+//! ```
+//! let compressed = smashat::compress("mario.rossi@libero.it");
+//! assert_eq!(compressed.len(), 9); // from 21 bytes
+//! assert_eq!(smashat::decompress(&compressed)?, "mario.rossi@libero.it");
+//! # Ok::<(), smashat::DecodeError>(())
+//! ```
+//!
+//! This is compression, not encryption or hashing, and addresses are neither
+//! validated nor normalized. The
+//! [README](https://github.com/mad4j/smashat#readme) describes the limitations
+//! and the wire format.
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
 use std::fmt;
 
 mod huffman;
 mod tables;
+
+/// Compiles and runs the README examples with the documentation tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
 
 const FIVE_BIT: &[u8] = b"abcdefghijklmnopqrstuvwxyz@._-+'";
 const SIX_BIT: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789@._-+!#$%&'*\\/=?^`{|}~";
@@ -54,6 +76,16 @@ impl std::error::Error for DecodeError {}
 /// The shortest available representation is selected, including literal,
 /// 5-bit, 6-bit, base-39, and order-1 Huffman encodings, so the result is at
 /// most one byte longer than the input.
+///
+/// The result does not record its own length: keep the boundaries if you store
+/// several of them together.
+///
+/// # Examples
+///
+/// ```
+/// let compressed = smashat::compress("alice@gmail.com");
+/// assert_eq!(compressed.len(), 4);
+/// ```
 pub fn compress(address: &str) -> Vec<u8> {
     let mut best = Vec::with_capacity(address.len() + 1);
     best.push(0);
@@ -157,7 +189,19 @@ fn encode_base39(text: &str, alphabet: &[u8]) -> Option<Vec<u8>> {
 
 /// Decode a representation produced by [`compress`].
 ///
-/// Returns [`DecodeError`] for malformed, unsupported or non-UTF-8 data.
+/// # Errors
+///
+/// Returns [`DecodeError`] for malformed, unsupported or non-UTF-8 data. There
+/// is no checksum, so damaged data can also decode to a different string.
+///
+/// # Examples
+///
+/// ```
+/// let compressed = smashat::compress("alice@gmail.com");
+/// assert_eq!(smashat::decompress(&compressed)?, "alice@gmail.com");
+/// assert_eq!(smashat::decompress(&[]), Err(smashat::DecodeError));
+/// # Ok::<(), smashat::DecodeError>(())
+/// ```
 pub fn decompress(encoded: &[u8]) -> Result<String, DecodeError> {
     let (&header, payload) = encoded.split_first().ok_or(DecodeError)?;
     let (bytes, domain) = match header {

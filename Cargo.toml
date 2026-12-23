@@ -2,5 +2,20 @@
 name = "smashat"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.85"
+description = "Lossless compression for individual email addresses, with no dependencies"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/mad4j/smashat"
+readme = "README.md"
+keywords = ["compression", "email", "huffman", "short-string", "encoding"]
+categories = ["compression", "encoding"]
+include = [
+    "/src/**/*.rs",
+    "/tests/**",
+    "/README.md",
+    "/CHANGELOG.md",
+    "/LICENSE-MIT",
+    "/LICENSE-APACHE",
+]
 
 [dependencies]

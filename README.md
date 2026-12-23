@@ -1,59 +1,87 @@
 # smashat
 
-A dependency-free Rust library for lossless compression of individual email
-address strings.
+[![crates.io](https://img.shields.io/crates/v/smashat.svg)](https://crates.io/crates/smashat)
+[![docs.rs](https://docs.rs/smashat/badge.svg)](https://docs.rs/smashat)
+[![license](https://img.shields.io/crates/l/smashat.svg)](#license)
 
-```rust
-let compressed = smashat::compress("alice@gmail.com");
-assert_eq!(smashat::decompress(&compressed).unwrap(), "alice@gmail.com");
-```
+Lossless compression for individual email addresses, written in Rust with no
+dependencies and no `unsafe` code.
 
-`compress` chooses the shortest of a literal encoding, compact encodings using
-5-bit, 6-bit, or base-39 alphabets, with or without a dictionary of common email
-domains, and a static order-1 Huffman encoding. It adds at most one byte to the
-input. This is optimized for individual addresses; it does not claim optimal
-compression for every possible input.
-Addresses are not validated, normalized, or made deliverable: arbitrary UTF-8,
-including case and internationalized addresses, is preserved exactly.
-`decompress` returns an error on malformed or unsupported data.
+General-purpose compressors need more data than a single address to pay off.
+smashat uses dictionaries and code tables built for addresses, so it shrinks
+them one at a time:
 
-## Tests
+| Address | Bytes | Compressed |
+| --- | ---: | ---: |
+| `alice@gmail.com` | 15 | 4 |
+| `mario.rossi@libero.it` | 21 | 9 |
+| `jennifer.smith@comcast.net` | 26 | 10 |
+| `info@example.com` | 16 | 9 |
+| `j.smith+news@company.co.uk` | 26 | 15 |
 
-Run the complete test suite with `cargo test --locked`. The reference test
-uses the 2,000 committed email addresses in `tests/data/MOCK_DATA_1.csv` and
-`tests/data/MOCK_DATA_2.csv`, checks exact compression/decompression round
-trips, and verifies that each encoded result is at most one byte longer than
-the original. The test case datasets were generated with
-[Mockaroo](https://www.mockaroo.com/).
-
-### MOCK_DATA results
-
-The results below are generated from `tests/data/MOCK_DATA_1.csv` and
-`tests/data/MOCK_DATA_2.csv`. Reproduce the byte totals and selected-encoding
-counts with:
+## Installation
 
 ```sh
-cargo test --locked --test mock_data_reference -- --nocapture
+cargo add smashat
 ```
 
-The 2,000 UTF-8 addresses occupy 43,443 bytes; their compressed
-representations occupy 25,508 bytes. The aggregate compressed/original ratio is
-**58.72%** (a **41.28% reduction**, or **1.70:1** original/compressed). The
-Huffman tables are not trained on these files.
+Requires Rust 1.85 or later.
+
+## Usage
+
+```rust
+fn main() -> Result<(), smashat::DecodeError> {
+    let compressed: Vec<u8> = smashat::compress("alice@gmail.com");
+    assert_eq!(compressed.len(), 4);
+
+    let address: String = smashat::decompress(&compressed)?;
+    assert_eq!(address, "alice@gmail.com");
+    Ok(())
+}
+```
+
+`compress` accepts any string and cannot fail. It chooses the shortest of a
+literal encoding, 5-bit, 6-bit and base-39 alphabets (with or without a
+dictionary of common domains) and a static order-1 Huffman code. `decompress`
+returns an error on malformed or unsupported data.
+
+## Things to know
+
+* The output is at most one byte longer than the input. Lowercase addresses at
+  common providers compress best; unusual or mixed-case ones may barely shrink.
+* Addresses are preserved exactly, including case and non-ASCII characters.
+  They are not validated or normalized.
+* The output is binary and does not record its own length. If you store several
+  addresses together, keep the boundaries yourself.
+* There is no checksum: damaged data can decode to a different address.
+* This is **not encryption or hashing**. Anyone can recover the address, so
+  treat compressed data as personal data.
+* Later releases are meant to keep reading data written by earlier ones, but not
+  the other way round. The bytes produced for an address may change between
+  releases, so do not compare them across versions, for example as lookup keys.
+* The design favours size over speed.
+
+## Compression ratio
+
+On 2,000 test addresses generated with [Mockaroo](https://www.mockaroo.com/),
+43,443 bytes of UTF-8 compress to 25,508 bytes: **58.72%** of the original (a
+**41.28% reduction**, or **1.70:1**). The Huffman tables are not trained on
+these addresses. They mostly use company-like domains, so results depend on how
+common the domains in your own data are.
 
 | Header | Encoding | Count | Original bytes | Compressed bytes | Ratio |
 | --- | --- | ---: | ---: | ---: | ---: |
-| `00` | Literal | 0 | 0 | 0 | 0.00% |
+| `00` | Literal | 0 | 0 | 0 | — |
 | `01` | Order-1 Huffman | 989 | 23,088 | 12,994 | 56.28% |
-| `08`-`0f` | 5-bit | 40 | 724 | 504 | 69.61% |
-| `10`-`13` | 6-bit | 7 | 108 | 91 | 84.26% |
-| `14` | Base-39 | 0 | 0 | 0 | 0.00% |
-| `15`-`18` | Base-39 with direct TLD | 722 | 15,063 | 9,054 | 60.11% |
+| `08`–`0f` | 5-bit | 40 | 724 | 504 | 69.61% |
+| `10`–`13` | 6-bit | 7 | 108 | 91 | 84.26% |
+| `14` | Base-39 | 0 | 0 | 0 | — |
+| `15`–`18` | Base-39 with direct TLD | 722 | 15,063 | 9,054 | 60.11% |
 | `19` | Base-39 with extended TLD | 225 | 4,144 | 2,732 | 65.93% |
-| `20`-`2f` | Literal with domain | 0 | 0 | 0 | 0.00% |
-| `30`-`3f` | Base-39 with domain | 10 | 188 | 82 | 43.62% |
-| `40`-`7f` | 6-bit with domain | 1 | 16 | 7 | 43.75% |
-| `80`-`ff` | 5-bit with domain | 6 | 112 | 44 | 39.29% |
+| `20`–`2f` | Literal with domain | 0 | 0 | 0 | — |
+| `30`–`3f` | Base-39 with domain | 10 | 188 | 82 | 43.62% |
+| `40`–`7f` | 6-bit with domain | 1 | 16 | 7 | 43.75% |
+| `80`–`ff` | 5-bit with domain | 6 | 112 | 44 | 39.29% |
 
 ## Format
 
@@ -68,7 +96,7 @@ compression formats.
 | `08`–`0f` | 5-bit packed address; low 3 bits are character count modulo 8 |
 | `10`–`13` | 6-bit packed address; low 2 bits are character count modulo 4 |
 | `14` | Base-39 packed address |
-| `15`-`18` | Base-39 packed address prefix; header selects `.com`, `.it`, `.org`, or `.net` |
+| `15`–`18` | Base-39 packed address prefix; header selects `.com`, `.it`, `.org`, or `.net` |
 | `19` | Extended TLD: first payload byte selects a common suffix, followed by a Base-39 packed address prefix |
 | `20`–`2f` | Literal UTF-8 local part; low 4 bits select the domain |
 | `30`–`3f` | Base-39 packed local part; low 4 bits select the domain |
@@ -117,26 +145,55 @@ contexts: start of the address, each letter (case-insensitive), digits, `.`,
 The last three end the stream; the final byte is padded with zero bits.
 Addresses containing other characters use one of the other encodings.
 
-### Tables and sources
+The code tables are in
+[`src/tables.rs`](https://github.com/mad4j/smashat/blob/main/src/tables.rs) and
+**are part of the wire format:** if they change, previously written `01` data
+can no longer be decoded correctly, so a changed model needs a new header.
 
-[`src/tables.rs`](src/tables.rs) is generated by
-`python tools/generate_huffman_tables.py`, which needs network access on its
-first run. **The tables are part of the wire format:** after they change,
-previously written `01` data can no longer be decoded correctly. A changed
-model therefore needs a new header.
+## Data sources and attribution
 
-* Mail domains and their weights are in
-  [`tools/email_domains.csv`](tools/email_domains.csv): the public mailbox
-  providers of the [GMass top 100](https://assets.gmass.co/domains) (sending
-  volume) and the
+The tables are derived from third-party data:
+
+* Mail domains and their weights are listed in
+  [`tools/email_domains.csv`](https://github.com/mad4j/smashat/blob/main/tools/email_domains.csv):
+  the public mailbox providers of the
+  [GMass top 100](https://assets.gmass.co/domains) (sending volume) and the
   [My-Addr top 100](https://email-verify.my-addr.com/list-of-most-popular-email-domains.php)
   (share of live addresses, June 2016), both read in December 2026, plus the 16
   domains listed above. Company, school and government domains are left out.
-* Character statistics come from 400,000 synthetic addresses built from US
-  surname and first-name frequencies published by
-  [FiveThirtyEight](https://github.com/fivethirtyeight/data/tree/master/most-common-name)
-  and [hadley/data-baby-names](https://github.com/hadley/data-baby-names),
-  [international names](https://github.com/sigpwned/popular-names-by-country-dataset),
-  and website domains from the [Tranco list `WNLP9`](https://tranco-list.eu/list/WNLP9).
+* Character statistics come from 400,000 synthetic addresses built from:
+  * US surname frequencies from
+    [FiveThirtyEight](https://github.com/fivethirtyeight/data/tree/master/most-common-name)
+    ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/));
+  * US first-name frequencies from
+    [hadley/data-baby-names](https://github.com/hadley/data-baby-names);
+  * [international names](https://github.com/sigpwned/popular-names-by-country-dataset)
+    (CC0 1.0);
+  * website domains from the
+    [Tranco list `WNLP9`](https://tranco-list.eu/list/WNLP9).
+
   The mix of address patterns and the 75% share of mailbox providers are
   assumptions, not measurements.
+
+## Development
+
+```sh
+cargo test --locked
+# Print the compression ratio table above
+cargo test --locked --test mock_data_reference -- --nocapture
+# Rebuild src/tables.rs (needs Python 3 and network access)
+python tools/generate_huffman_tables.py
+```
+
+## License
+
+Licensed under either of
+
+* [Apache License, Version 2.0](https://github.com/mad4j/smashat/blob/main/LICENSE-APACHE)
+* [MIT license](https://github.com/mad4j/smashat/blob/main/LICENSE-MIT)
+
+at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted
+for inclusion in the work by you, as defined in the Apache-2.0 license, shall be
+dual licensed as above, without any additional terms or conditions.
