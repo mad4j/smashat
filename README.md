@@ -4,8 +4,9 @@
 [![docs.rs](https://docs.rs/smashat/badge.svg)](https://docs.rs/smashat)
 [![license](https://img.shields.io/crates/l/smashat.svg)](#license)
 
-Lossless compression for individual email addresses, written in Rust with no
-dependencies and no `unsafe` code.
+Lossless compression for individual email addresses, written in Rust: a library
+with no dependencies and no `unsafe` code, plus an optional
+[command line tool](#command-line-tool).
 
 General-purpose compressors need more data than a single address to pay off.
 smashat uses dictionaries and code tables built for addresses, so it shrinks
@@ -45,6 +46,64 @@ literal encoding, 5-bit, 6-bit and base-39 alphabets (with or without a
 dictionary of common domains) and a static order-1 Huffman code. `decompress`
 returns an error on malformed or unsupported data.
 
+## Command line tool
+
+`smashat-cli` is built only when the `cli` feature is selected, so the library
+does not pull in its dependencies:
+
+```sh
+cargo install smashat --features cli
+```
+
+| Command | Purpose |
+| --- | --- |
+| `compress [ADDRESS]...` | Compress addresses |
+| `decompress [DATA]...` | Restore addresses from compressed data |
+| `stats [ADDRESS]...` | Summarize a list of addresses by encoding |
+
+Without arguments, each command reads one value per line from standard input,
+skipping empty lines.
+
+| Option | Commands | Values |
+| --- | --- | --- |
+| `-f`, `--format` | `compress`, `decompress` | How compressed data is written: `hex` (default), `base52`, `base64` or `raw` |
+| `-o`, `--output` | all | Layout: `text` (default), `json` or `csv` |
+| `-d`, `--details` | `compress`, `decompress` | Add sizes, ratio and encoding |
+
+```console
+$ smashat-cli compress mario.rossi@libero.it
+01215b692de2fd7380
+
+$ smashat-cli decompress 01215b692de2fd7380
+mario.rossi@libero.it
+
+$ smashat-cli compress --details mario.rossi@libero.it
+address:    mario.rossi@libero.it
+compressed: 01215b692de2fd7380
+size:       21 -> 9 bytes (42.86% of the original)
+encoding:   order-1 Huffman (header 01)
+```
+
+`base52` writes letters only, which helps where digits and punctuation are not
+allowed. It is specific to this tool: the bytes are read as one big-endian
+number with digits `A-Z` then `a-z`, and each leading zero byte becomes `A`.
+For the address above it gives `CoMUKvkZBtww`, 12 characters against 18 in
+hexadecimal.
+
+```sh
+# One address per line in, one result per line out
+cat addresses.txt | smashat-cli compress --format base64
+# JSON Lines or CSV for other programs
+cat addresses.txt | smashat-cli compress --details --output csv
+# How well does your own list compress?
+cat addresses.txt | smashat-cli stats
+```
+
+`--format raw` handles the bytes of a single record: `compress` writes them to
+standard output and `decompress` reads them from standard input. Windows
+PowerShell 5.1 alters binary data in pipes and redirections, so use `hex` or
+`base64` there. The exit status is not zero if an input cannot be processed.
+
 ## Things to know
 
 * The output is at most one byte longer than the input. Lowercase addresses at
@@ -63,11 +122,10 @@ returns an error on malformed or unsupported data.
 
 ## Compression ratio
 
-On 2,000 test addresses generated with [Mockaroo](https://www.mockaroo.com/),
-43,443 bytes of UTF-8 compress to 25,508 bytes: **58.72%** of the original (a
-**41.28% reduction**, or **1.70:1**). The Huffman tables are not trained on
-these addresses. They mostly use company-like domains, so results depend on how
-common the domains in your own data are.
+On 2,000 synthetic test addresses, 43,443 bytes of UTF-8 compress to 25,508
+bytes: **58.72%** of the original (a **41.28% reduction**, or **1.70:1**). The
+Huffman tables are not trained on these addresses. They mostly use company-like
+domains, so results depend on how common the domains in your own data are.
 
 | Header | Encoding | Count | Original bytes | Compressed bytes | Ratio |
 | --- | --- | ---: | ---: | ---: | ---: |
@@ -150,37 +208,15 @@ The code tables are in
 **are part of the wire format:** if they change, previously written `01` data
 can no longer be decoded correctly, so a changed model needs a new header.
 
-## Data sources and attribution
-
-The tables are derived from third-party data:
-
-* Mail domains and their weights are listed in
-  [`tools/email_domains.csv`](https://github.com/mad4j/smashat/blob/main/tools/email_domains.csv):
-  the public mailbox providers of the
-  [GMass top 100](https://assets.gmass.co/domains) (sending volume) and the
-  [My-Addr top 100](https://email-verify.my-addr.com/list-of-most-popular-email-domains.php)
-  (share of live addresses, June 2016), both read in December 2026, plus the 16
-  domains listed above. Company, school and government domains are left out.
-* Character statistics come from 400,000 synthetic addresses built from:
-  * US surname frequencies from
-    [FiveThirtyEight](https://github.com/fivethirtyeight/data/tree/master/most-common-name)
-    ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/));
-  * US first-name frequencies from
-    [hadley/data-baby-names](https://github.com/hadley/data-baby-names);
-  * [international names](https://github.com/sigpwned/popular-names-by-country-dataset)
-    (CC0 1.0);
-  * website domains from the
-    [Tranco list `WNLP9`](https://tranco-list.eu/list/WNLP9).
-
-  The mix of address patterns and the 75% share of mailbox providers are
-  assumptions, not measurements.
-
 ## Development
 
 ```sh
-cargo test --locked
+# Library and command line tool
+cargo test --locked --all-features
 # Print the compression ratio table above
 cargo test --locked --test mock_data_reference -- --nocapture
+# Run the command line tool from the source tree
+cargo run --features cli -- --help
 # Rebuild src/tables.rs (needs Python 3 and network access)
 python tools/generate_huffman_tables.py
 ```

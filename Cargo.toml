@@ -3,12 +3,12 @@ name = "smashat"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
-description = "Lossless compression for individual email addresses, with no dependencies"
+description = "Lossless compression for individual email addresses: a dependency-free library and an optional CLI"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/mad4j/smashat"
 readme = "README.md"
 keywords = ["compression", "email", "huffman", "short-string", "encoding"]
-categories = ["compression", "encoding"]
+categories = ["compression", "encoding", "command-line-utilities"]
 include = [
     "/src/**/*.rs",
     "/tests/**",
@@ -19,3 +19,15 @@ include = [
 ]
 
 [dependencies]
+base64 = { version = "0.23.1", default-features = false, features = ["std"], optional = true }
+clap = { version = "4.6.10", features = ["derive"], optional = true }
+serde_json = { version = "1.0.157", optional = true }
+
+[features]
+# Builds the smashat-cli application; the library itself has no dependencies.
+cli = ["dep:base64", "dep:clap", "dep:serde_json"]
+
+[[bin]]
+name = "smashat-cli"
+path = "src/bin/smashat-cli.rs"
+required-features = ["cli"]
