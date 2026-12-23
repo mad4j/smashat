@@ -55,6 +55,21 @@ fn compresses_common_tld_suffixes() {
 }
 
 #[test]
+fn compresses_extended_common_tld_suffixes() {
+    for address in [
+        "support24@example.edu",
+        "info@azienda.gov",
+        "hello@my-company.co.uk",
+        "team2026@service.jp",
+        "hello@example.io",
+        "team@example.tech",
+    ] {
+        let encoded = compress(address);
+        assert_eq!(decompress(&encoded).unwrap(), address);
+    }
+}
+
+#[test]
 fn packed_lengths_and_padding_round_trip() {
     let generic_radix = compress(&"abc123".repeat(10));
     assert_eq!(generic_radix[0], 0x14);
@@ -138,6 +153,7 @@ fn rejects_malformed_input() {
         &[0x14, 0xf0, 0x00],
         &[0x14, 0xe7, 0xb7, 0x00],
         &[0x15, 0x27],
+        &[0x19, 36],
     ] {
         assert!(decompress(data).is_err(), "accepted {data:?}");
     }

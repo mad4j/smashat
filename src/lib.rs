@@ -27,6 +27,12 @@ const DOMAINS: [&str; 16] = [
     "@outlook.fr",
 ];
 const TLD_SUFFIXES: [&str; 4] = [".com", ".it", ".org", ".net"];
+const EXTENDED_TLD_SUFFIXES: [&str; 36] = [
+    ".edu", ".gov", ".jp", ".uk", ".ru", ".au", ".cn", ".de", ".us", ".fr",
+    ".co", ".cz", ".br", ".pl", ".cc", ".me", ".io", ".nl", ".be", ".tv",
+    ".ca", ".ch", ".in", ".info", ".biz", ".club", ".xyz", ".cloud", ".app",
+    ".ai", ".pro", ".online", ".dev", ".shop", ".site", ".tech",
+];
 
 /// An invalid or unsupported compressed representation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +64,11 @@ pub fn compress(address: &str) -> Vec<u8> {
     for (index, suffix) in TLD_SUFFIXES.iter().enumerate() {
         if let Some(prefix) = address.strip_suffix(suffix) {
             consider_base39(&mut best, prefix, BASE39_ADDRESS, 0x15 + index as u8);
+        }
+    }
+    for (index, suffix) in EXTENDED_TLD_SUFFIXES.iter().enumerate() {
+        if let Some(prefix) = address.strip_suffix(suffix) {
+            consider_extended_tld(&mut best, prefix, index as u8);
         }
     }
 
@@ -104,14 +115,30 @@ fn consider_packed(best: &mut Vec<u8>, text: &str, alphabet: &[u8], bits: u8, he
 }
 
 fn consider_base39(best: &mut Vec<u8>, text: &str, alphabet: &[u8], header: u8) {
-    let mut packed = Vec::with_capacity(text.len() * 2 / 3 + 2);
-    packed.push(header);
+    if let Some(mut packed) = encode_base39(text, alphabet) {
+        packed.insert(0, header);
+        if packed.len() < best.len() {
+            *best = packed;
+        }
+    }
+}
+
+fn consider_extended_tld(best: &mut Vec<u8>, prefix: &str, suffix_index: u8) {
+    if let Some(mut packed) = encode_base39(prefix, BASE39_ADDRESS) {
+        packed.insert(0, suffix_index);
+        packed.insert(0, 0x19);
+        if packed.len() < best.len() {
+            *best = packed;
+        }
+    }
+}
+
+fn encode_base39(text: &str, alphabet: &[u8]) -> Option<Vec<u8>> {
+    let mut packed = Vec::with_capacity(text.len() * 2 / 3);
     for chunk in text.as_bytes().chunks(3) {
         let mut value = 0u32;
         for &byte in chunk {
-            let Some(symbol) = alphabet.iter().position(|&item| item == byte) else {
-                return;
-            };
+            let symbol = alphabet.iter().position(|&item| item == byte)?;
             value = value * 39 + symbol as u32;
         }
         match chunk.len() {
@@ -121,9 +148,7 @@ fn consider_base39(best: &mut Vec<u8>, text: &str, alphabet: &[u8], header: u8) 
             _ => unreachable!("byte chunks have at most three elements"),
         }
     }
-    if packed.len() < best.len() {
-        *best = packed;
-    }
+    Some(packed)
 }
 
 /// Decode a representation produced by [`compress`].
@@ -140,6 +165,16 @@ pub fn decompress(encoded: &[u8]) -> Result<String, DecodeError> {
             unpack_base39(payload, BASE39_ADDRESS)?,
             Some(TLD_SUFFIXES[(header - 0x15) as usize]),
         ),
+        0x19 => {
+            let (&suffix_index, payload) = payload.split_first().ok_or(DecodeError)?;
+            let suffix = EXTENDED_TLD_SUFFIXES
+                .get(suffix_index as usize)
+                .ok_or(DecodeError)?;
+            (
+                unpack_base39(payload, BASE39_ADDRESS)?,
+                Some(*suffix),
+            )
+        }
         0x20..=0x2f => (payload.to_vec(), Some(DOMAINS[(header & 15) as usize])),
         0x30..=0x3f => (
             unpack_base39(payload, BASE39)?,
