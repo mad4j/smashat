@@ -1,0 +1,36 @@
+00	A
+00	Hello, World!
+00	invalid address
+00	δοκιμή@παράδειγμα.δοκιμή
+08-0f	alice@example
+08-0f	support+news@company
+08-0f	abcdefghijklmnopqrstuvwxyz
+08-0f	hello.world+tag@custom
+10-13	!!!!!!!!!!!!!!!!!!!!!!!!
+10-13	!#$%&'*/=?^_`{|}~
+10-13	!!!!!!!!!!!!!!??????????
+10-13	{}{}{}{}{}{}{}{}{}{}{}{}{}{}
+14	user12345678901234567890
+14	987654321098765432109876543210
+14	abc123def456ghi789jkl012
+14	123456789012345678901234567890123
+15-18	support24@example.com
+15-18	info@azienda.it
+15-18	hello@my-company.org
+15-18	team2026@service.net
+20-2f	用户@gmail.com
+20-2f	ALICE@gmail.com
+20-2f	café@yahoo.com
+20-2f	δοκιμή@outlook.com
+30-3f	m4rco2026@outlook.com
+30-3f	alice1234@yahoo.com
+30-3f	user98765@gmail.com
+30-3f	abc123xyz@hotmail.com
+40-7f	user!user!user!user!@gmail.com
+40-7f	!!hello!!world!!@outlook.com
+40-7f	#$%&/=?^!@yahoo.com
+40-7f	{user}!{test}?@proton.me
+80-ff	alicea@gmail.com
+80-ff	john.smith+news@gmail.com
+80-ff	team.supporting@outlook.com
+80-ff	hello-world+tag@yahoo.com
